@@ -511,14 +511,6 @@
             aria-live="polite"
           >
             <p id="authStatusText"></p>
-            <button
-              id="resendConfirmBtn"
-              type="button"
-              class="hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-opacity hover:opacity-85"
-              style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--ink-primary);"
-            >
-              Resend Confirmation Email
-            </button>
           </div>
 
           <button
@@ -1571,6 +1563,7 @@
 
       const STORAGE_PREFIX = "lunar_player_v2_";
       const PREFS_KEY = `${STORAGE_PREFIX}prefs`;
+      const ECLIPSE_SESSION_KEY = `${STORAGE_PREFIX}eclipse_session`;
       const dictionaryCache = new Map();
 
       const state = {
@@ -2076,103 +2069,269 @@
         authPasswordInput: document.getElementById("authPasswordInput"),
         authStatusBox: document.getElementById("authStatusBox"),
         authStatusText: document.getElementById("authStatusText"),
-        resendConfirmBtn: document.getElementById("resendConfirmBtn"),
         authSubmitBtn: document.getElementById("authSubmitBtn")
       };
 
       /* =========================================================================
-         5B. ECLIPSE SUPABASE AUTHENTICATION (USERNAME + OPTIONAL EMAIL + BAN CHECK)
+         5B. ECLIPSE SUPABASE AUTHENTICATION (CONNECTED TO `users` TABLE)
          ========================================================================= */
-      const SYNTHETIC_EMAIL_DOMAIN = "eclipse.local";
-      let pendingVerificationEmail = "";
+      const SYNTHETIC_EMAIL_DOMAINS = ["eclipse.local", "eclipse.app", "eclipse.chat", "eclipses.lol"];
+      const SCHOOL_EMAIL_DOMAIN = "@carlislestudents.org";
 
-      function normalizeUsernameToSyntheticEmail(username) {
+      function normalizeUsernameCandidates(username) {
         const clean = String(username || "")
           .trim()
           .toLowerCase()
           .replace(/[^a-z0-9._-]/g, "");
-        return `${clean || "member"}@${SYNTHETIC_EMAIL_DOMAIN}`;
+        const base = clean || "user";
+        return SYNTHETIC_EMAIL_DOMAINS.map((domain) => `${base}@${domain}`);
       }
 
-      function isRealEmailAddress(email) {
-        return Boolean(email && email.includes("@") && !email.toLowerCase().endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`));
+      function buildFullSchoolEmail(prefixRaw) {
+        const cleanPrefix = String(prefixRaw || "")
+          .trim()
+          .toLowerCase()
+          .replace(/@.*$/, "")
+          .replace(/[^a-z0-9._-]/g, "");
+        if (!cleanPrefix) return "";
+        return `${cleanPrefix}${SCHOOL_EMAIL_DOMAIN}`;
       }
 
-      function isEclipseAccountBanned(user, profileRow) {
-        if (!user && !profileRow) return false;
-        const meta = (user && user.user_metadata) || {};
-        const appMeta = (user && user.app_metadata) || {};
+      async function sha256Hex(text) {
+        try {
+          if (!window.crypto || !window.crypto.subtle) return "";
+          const data = new TextEncoder().encode(text);
+          const hashBuffer = await window.crypto.subtle.digest("SHA-256", data);
+          return Array.from(new Uint8Array(hashBuffer))
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("");
+        } catch (e) {
+          return "";
+        }
+      }
 
-        if (user && user.banned_until) {
-          const until = new Date(user.banned_until).getTime();
-          if (!Number.isNaN(until) && until > Date.now()) return true;
+      function saveLocalEclipseSession(userRecord) {
+        try {
+          if (!userRecord) {
+            localStorage.removeItem(ECLIPSE_SESSION_KEY);
+          } else {
+            localStorage.setItem(ECLIPSE_SESSION_KEY, JSON.stringify(userRecord));
+          }
+        } catch (e) {
+          // Ignore storage restrictions
+        }
+      }
+
+      function loadLocalEclipseSession() {
+        try {
+          const raw = localStorage.getItem(ECLIPSE_SESSION_KEY);
+          return raw ? JSON.parse(raw) : null;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function isRecordBanned(record) {
+        if (!record) return false;
+        return (
+          record.banned === true ||
+          record.is_banned === true ||
+          String(record.status || "").toLowerCase() === "banned" ||
+          String(record.role || "").toLowerCase() === "banned"
+        );
+      }
+
+      async function fetchUserRowById(userId) {
+        if (!supabaseClient || !userId) return null;
+        try {
+          const { data, error } = await supabaseClient
+            .from("users")
+            .select("*")
+            .eq("id", userId)
+            .maybeSingle();
+          if (!error && data) return data;
+        } catch (e) {
+          // Ignore query error
+        }
+        return null;
+      }
+
+      async function fetchUserRowByUsername(username) {
+        if (!supabaseClient || !username) return null;
+        const trimmed = username.trim();
+        try {
+          const { data, error } = await supabaseClient
+            .from("users")
+            .select("*")
+            .ilike("username", trimmed)
+            .limit(1)
+            .maybeSingle();
+          if (!error && data) return data;
+        } catch (e) {
+          // Fallback to exact match
+        }
+        try {
+          const { data, error } = await supabaseClient
+            .from("users")
+            .select("*")
+            .eq("username", trimmed)
+            .limit(1)
+            .maybeSingle();
+          if (!error && data) return data;
+        } catch (e) {
+          // Ignore query error
+        }
+        return null;
+      }
+
+      async function updateUsersTableRow(record, updates) {
+        if (!supabaseClient || !record) return record;
+        try {
+          let query = supabaseClient.from("users").update(updates);
+          if (record.id !== undefined && record.id !== null) {
+            query = query.eq("id", record.id);
+          } else if (record.username) {
+            query = query.eq("username", record.username);
+          } else {
+            return record;
+          }
+          const { data, error } = await query.select("*").maybeSingle();
+          if (!error && data) return data;
+        } catch (e) {
+          // Ignore update failure
+        }
+        return { ...record, ...updates };
+      }
+
+      async function createOrSyncUsersRow(authUser, username, schoolEmail, password) {
+        if (!supabaseClient) return null;
+        const existing =
+          (authUser && authUser.id ? await fetchUserRowById(authUser.id) : null) ||
+          (await fetchUserRowByUsername(username));
+
+        if (existing) {
+          if (!existing.email && schoolEmail) {
+            return await updateUsersTableRow(existing, { email: schoolEmail });
+          }
+          return existing;
         }
 
-        const checkObj = (obj) => {
-          if (!obj) return false;
-          if (obj.is_banned === true || obj.banned === true) return true;
-          const statusVal = String(obj.status || obj.account_status || obj.role || "").toLowerCase();
-          return statusVal === "banned" || statusVal === "suspended";
+        const basePayload = {
+          username,
+          email: schoolEmail
         };
+        if (authUser && authUser.id) {
+          basePayload.id = authUser.id;
+        }
 
-        return checkObj(profileRow) || checkObj(meta) || checkObj(appMeta);
-      }
+        const candidatePayloads = [
+          { ...basePayload, display_name: username },
+          basePayload,
+          { ...basePayload, password }
+        ];
 
-      function resolveEclipseIdentity(user, profileRow) {
-        if (!user) return null;
-        const meta = user.user_metadata || {};
-        const rawEmail =
-          (profileRow && isRealEmailAddress(profileRow.email) && profileRow.email) ||
-          (isRealEmailAddress(user.email) ? user.email : "");
-        const fallbackHandle = user.email && user.email.includes("@") ? user.email.split("@")[0] : "Eclipse Member";
-
-        const displayName =
-          (profileRow && (profileRow.display_name || profileRow.username || profileRow.full_name)) ||
-          meta.display_name ||
-          meta.username ||
-          meta.full_name ||
-          meta.name ||
-          fallbackHandle;
-
-        const avatarUrl =
-          (profileRow && (profileRow.avatar_url || profileRow.pfp_url || profileRow.avatar)) ||
-          meta.avatar_url ||
-          meta.pfp_url ||
-          meta.picture ||
-          meta.avatar ||
-          "";
-
-        const initial = (displayName.trim()[0] || "E").toUpperCase();
+        for (const payload of candidatePayloads) {
+          try {
+            const { data, error } = await supabaseClient
+              .from("users")
+              .insert(payload)
+              .select("*")
+              .maybeSingle();
+            if (!error && data) return data;
+          } catch (e) {
+            // Try next column combination
+          }
+        }
         return {
-          displayName,
-          avatarUrl,
-          initial,
-          email: rawEmail || `@${fallbackHandle}`
+          id: authUser ? authUser.id : `local_${Date.now()}`,
+          username,
+          display_name: username,
+          email: schoolEmail
         };
       }
 
-      function renderAvatarInto(containerEl, identity) {
-        containerEl.innerHTML = "";
-        if (identity.avatarUrl) {
-          const img = document.createElement("img");
-          img.src = identity.avatarUrl;
-          img.alt = `${identity.displayName} PFP`;
-          img.className = "w-full h-full object-cover";
-          img.onerror = () => {
-            containerEl.textContent = identity.initial;
-          };
-          containerEl.appendChild(img);
-        } else {
-          containerEl.textContent = identity.initial;
-        }
+      async function verifyTablePassword(record, plainPassword) {
+        if (!record) return false;
+        const stored = record.password ?? record.password_hash ?? record.pass ?? null;
+        if (stored === null || stored === undefined || stored === "") return false;
+        if (String(stored) === String(plainPassword)) return true;
+        const hashed = await sha256Hex(plainPassword);
+        return Boolean(hashed) && String(stored).toLowerCase() === hashed.toLowerCase();
       }
 
-      function updateAuthUI() {
+      async function completeAuthenticatedSession(authUser, userRecord, enteredSchoolEmail = "") {
+        let profileRecord = userRecord;
+
+        if (!profileRecord && authUser) {
+          profileRecord = await fetchUserRowById(authUser.id);
+          if (!profileRecord) {
+            const meta = authUser.user_metadata || {};
+            const lookupName = meta.username || meta.display_name || (authUser.email ? authUser.email.split("@")[0] : "");
+            if (lookupName) {
+              profileRecord = await fetchUserRowByUsername(lookupName);
+            }
+          }
+        }
+
+        if (isRecordBanned(profileRecord)) {
+          if (supabaseClient) {
+            try {
+              await supabaseClient.auth.signOut();
+            } catch (e) {
+              // Ignore
+            }
+          }
+          saveLocalEclipseSession(null);
+          state.currentUser = null;
+          state.eclipseProfile = null;
+          renderAccountState();
+          showLoginGate("login");
+          showAuthStatus("Your Eclipse account is banned from accessing Lunar Hub.", "error");
+          return false;
+        }
+
+        if (profileRecord && !profileRecord.email && enteredSchoolEmail) {
+          profileRecord = await updateUsersTableRow(profileRecord, { email: enteredSchoolEmail });
+        }
+
+        if (authUser && enteredSchoolEmail) {
+          const meta = authUser.user_metadata || {};
+          if (!meta.email && supabaseClient) {
+            try {
+              await supabaseClient.auth.updateUser({
+                data: { ...meta, email: enteredSchoolEmail }
+              });
+            } catch (e) {
+              // Optional metadata update
+            }
+          }
+        }
+
+        const effectiveUser = authUser || {
+          id: profileRecord.id || profileRecord.username,
+          email: profileRecord.email || enteredSchoolEmail,
+          user_metadata: {
+            username: profileRecord.username,
+            display_name: profileRecord.display_name || profileRecord.username,
+            avatar_url: profileRecord.pfp || profileRecord.avatar_url || "",
+            email: profileRecord.email || enteredSchoolEmail
+          }
+        };
+
+        state.currentUser = effectiveUser;
+        state.eclipseProfile = profileRecord;
+        saveLocalEclipseSession(profileRecord);
+        renderAccountState();
+        showHub();
+        return true;
+      }
+
+      function renderAccountState() {
         const user = state.currentUser;
         if (!user) {
           els.bannerSignedOut.classList.remove("hidden");
           els.bannerSignedIn.classList.add("hidden");
-          els.headerAccountLabel.textContent = "Account";
+          els.headerAccountLabel.textContent = "Sign In";
           els.headerAccountAvatar.innerHTML = `
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
@@ -2182,164 +2341,66 @@
           return;
         }
 
-        const identity = resolveEclipseIdentity(user, state.eclipseProfile);
+        const meta = user.user_metadata || {};
+        const prof = state.eclipseProfile || {};
+        const displayName =
+          prof.display_name ||
+          prof.username ||
+          meta.display_name ||
+          meta.full_name ||
+          meta.username ||
+          (user.email ? user.email.split("@")[0] : "Eclipse Member");
+        const emailDisplay = prof.email || meta.email || user.email || "";
+        const avatarUrl =
+          prof.pfp ||
+          prof.avatar_url ||
+          prof.profile_picture ||
+          meta.avatar_url ||
+          meta.picture ||
+          "";
+        const initial = String(displayName).charAt(0).toUpperCase() || "E";
+
         els.bannerSignedOut.classList.add("hidden");
         els.bannerSignedIn.classList.remove("hidden");
-        els.bannerUserName.textContent = identity.displayName;
-        els.bannerUserEmail.textContent = identity.email;
-        els.headerAccountLabel.textContent = identity.displayName;
+        els.bannerUserName.textContent = displayName;
+        els.bannerUserEmail.textContent = emailDisplay;
+        els.headerAccountLabel.textContent = displayName;
 
-        renderAvatarInto(els.bannerUserAvatar, identity);
-        renderAvatarInto(els.headerAccountAvatar, identity);
-      }
-
-      async function fetchEclipseProfileReadOnly(user) {
-        if (!supabaseClient || !user) return null;
-        try {
-          const { data, error } = await supabaseClient
-            .from("profiles")
-            .select("*")
-            .eq("id", user.id)
-            .maybeSingle();
-          if (!error && data) return data;
-        } catch (e) {
-          // Safe fallback to user_metadata if profiles table differs or is restricted
-        }
-        return null;
-      }
-
-      async function findLoginEmailForUsername(usernameInput) {
-        const trimmed = usernameInput.trim();
-        if (trimmed.includes("@")) {
-          return trimmed;
-        }
-        if (supabaseClient) {
-          try {
-            const { data } = await supabaseClient
-              .from("profiles")
-              .select("email, username")
-              .ilike("username", trimmed)
-              .maybeSingle();
-            if (data && data.email && data.email.includes("@")) {
-              return data.email;
-            }
-          } catch (e) {
-            // Fall back to synthetic Eclipse username email
-          }
-        }
-        return normalizeUsernameToSyntheticEmail(trimmed);
-      }
-
-      async function attachOptionalEmailIfMissing(user, profileRow, optionalEmail) {
-        const cleanEmail = (optionalEmail || "").trim().toLowerCase();
-        if (!cleanEmail || !isRealEmailAddress(cleanEmail) || !supabaseClient || !user) {
-          return profileRow;
-        }
-
-        const existingRowEmail = profileRow && profileRow.email ? String(profileRow.email).trim() : "";
-        const hasRealProfileEmail = isRealEmailAddress(existingRowEmail);
-        const hasRealAuthEmail = isRealEmailAddress(user.email);
-
-        if (!hasRealProfileEmail) {
-          try {
-            const { data: updatedRow } = await supabaseClient
-              .from("profiles")
-              .update({ email: cleanEmail })
-              .eq("id", user.id)
-              .select("*")
-              .maybeSingle();
-            if (updatedRow) {
-              profileRow = updatedRow;
-            } else if (profileRow) {
-              profileRow = { ...profileRow, email: cleanEmail };
-            }
-          } catch (e) {
-            // Ignore if RLS restricts direct profile updates
-          }
-        }
-
-        if (!hasRealAuthEmail) {
-          try {
-            await supabaseClient.auth.updateUser({
-              email: cleanEmail,
-              data: { email: cleanEmail }
-            });
-          } catch (e) {
-            // Safe fallback if email confirmation or auth update is restricted
-          }
-        }
-
-        return profileRow;
-      }
-
-      async function syncSessionUser(user, optionalEmailOnLogin = "") {
-        if (!user) {
-          state.currentUser = null;
-          state.eclipseProfile = null;
-          updateAuthUI();
-          showLoginGate("login");
-          return;
-        }
-
-        let prof = await fetchEclipseProfileReadOnly(user);
-
-        // Enforce Eclipse ban check before granting access to Lunar Hub
-        if (isEclipseAccountBanned(user, prof)) {
-          if (supabaseClient) {
-            try {
-              await supabaseClient.auth.signOut();
-            } catch (e) {
-              // Ignore signOut error
-            }
-          }
-          state.currentUser = null;
-          state.eclipseProfile = null;
-          updateAuthUI();
-          showLoginGate("login");
-          playSound("error");
-          showAuthStatus("Your Eclipse account is banned and cannot log into Lunar Hub.", "error");
-          return;
-        }
-
-        // If logging in with an optional email and none is attached yet, connect it to the user column
-        if (optionalEmailOnLogin) {
-          prof = await attachOptionalEmailIfMissing(user, prof, optionalEmailOnLogin);
-        }
-
-        const wasLoggedIn = Boolean(state.currentUser);
-        state.currentUser = user;
-        state.eclipseProfile = prof;
-        updateAuthUI();
-
-        if (!wasLoggedIn || state.activeView === "gate") {
-          showHub();
+        if (avatarUrl) {
+          const safeUrl = avatarUrl.replace(/"/g, "&quot;");
+          const imgHtml = `<img src="${safeUrl}" alt="${initial}" class="w-full h-full object-cover" onerror="this.remove();" />`;
+          els.bannerUserAvatar.innerHTML = imgHtml;
+          els.headerAccountAvatar.innerHTML = imgHtml;
+        } else {
+          els.bannerUserAvatar.textContent = initial;
+          els.headerAccountAvatar.textContent = initial;
         }
       }
 
       function setAuthModalMode(mode) {
         state.authMode = mode === "signup" ? "signup" : "login";
         clearAuthStatus();
-        if (state.authMode === "signup") {
-          els.authTabSignup.className = "py-2 rounded-lg text-xs font-bold surface-card shadow-xs transition-all";
-          els.authTabSignup.style.color = "var(--ink-primary)";
-          els.authTabLogin.className = "py-2 rounded-lg text-xs font-semibold hover:opacity-80 transition-all";
-          els.authTabLogin.style.color = "var(--ink-secondary)";
-          els.authPasswordInput.setAttribute("autocomplete", "new-password");
-          els.authSubmitBtn.textContent = "Create Eclipse Account";
-        } else {
+
+        if (state.authMode === "login") {
           els.authTabLogin.className = "py-2 rounded-lg text-xs font-bold surface-card shadow-xs transition-all";
           els.authTabLogin.style.color = "var(--ink-primary)";
           els.authTabSignup.className = "py-2 rounded-lg text-xs font-semibold hover:opacity-80 transition-all";
           els.authTabSignup.style.color = "var(--ink-secondary)";
-          els.authPasswordInput.setAttribute("autocomplete", "current-password");
           els.authSubmitBtn.textContent = "Log In with Eclipse";
+          els.authPasswordInput.setAttribute("autocomplete", "current-password");
+        } else {
+          els.authTabSignup.className = "py-2 rounded-lg text-xs font-bold surface-card shadow-xs transition-all";
+          els.authTabSignup.style.color = "var(--ink-primary)";
+          els.authTabLogin.className = "py-2 rounded-lg text-xs font-semibold hover:opacity-80 transition-all";
+          els.authTabLogin.style.color = "var(--ink-secondary)";
+          els.authSubmitBtn.textContent = "Create Eclipse Account";
+          els.authPasswordInput.setAttribute("autocomplete", "new-password");
         }
       }
 
-      function showAuthStatus(message, tone, showResend = false) {
+      function showAuthStatus(message, tone) {
         els.authStatusText.textContent = message;
         els.authStatusBox.classList.remove("hidden");
-        els.resendConfirmBtn.classList.toggle("hidden", !showResend);
         if (tone === "error") {
           els.authStatusBox.style.backgroundColor = "rgba(239, 68, 68, 0.12)";
           els.authStatusBox.style.borderColor = "rgba(239, 68, 68, 0.4)";
@@ -2353,75 +2414,53 @@
 
       function clearAuthStatus() {
         els.authStatusText.textContent = "";
-        els.resendConfirmBtn.classList.add("hidden");
         els.authStatusBox.classList.add("hidden");
-      }
-
-      async function handleResendConfirmation() {
-        if (!supabaseClient || !pendingVerificationEmail) return;
-        els.resendConfirmBtn.disabled = true;
-        els.resendConfirmBtn.textContent = "Sending...";
-        try {
-          const redirectUrl = window.location.href.split("#")[0].split("?")[0];
-          const { error } = await supabaseClient.auth.resend({
-            type: "signup",
-            email: pendingVerificationEmail,
-            options: {
-              emailRedirectTo: redirectUrl
-            }
-          });
-          if (error) throw error;
-          playSound("accept");
-          showAuthStatus(`Verification email resent to ${pendingVerificationEmail}. Check your inbox!`, "success", true);
-        } catch (err) {
-          playSound("error");
-          showAuthStatus(err && err.message ? err.message : "Could not resend confirmation email.", "error", true);
-        } finally {
-          els.resendConfirmBtn.disabled = false;
-          els.resendConfirmBtn.textContent = "Resend Confirmation Email";
-        }
       }
 
       async function handleEclipseAuthSubmit(event) {
         event.preventDefault();
         if (state.authSubmitting) return;
 
-        if (!supabaseClient) {
-          showAuthStatus("Authentication service is unavailable right now.", "error");
-          return;
-        }
+        const username = (els.authUsernameInput.value || "").trim();
+        const email = buildFullSchoolEmail(els.authEmailInput.value);
+        const password = els.authPasswordInput.value || "";
 
-        const username = els.authUsernameInput.value.trim();
-        const rawPrefix = els.authEmailInput.value.trim().replace(/@carlislestudents\.org$/i, "");
-        const email = rawPrefix ? `${rawPrefix}@carlislestudents.org` : "";
-        const password = els.authPasswordInput.value;
-
-        if (!username || username.length < 2) {
-          showAuthStatus("Please enter a username (at least 2 characters).", "error");
+        if (!username) {
+          playSound("error");
+          showAuthStatus("Please enter your Eclipse username.", "error");
           return;
         }
-        if (!rawPrefix || !/^[a-zA-Z0-9._%+-]+$/.test(rawPrefix)) {
-          showAuthStatus("Please enter a valid @carlislestudents.org email prefix.", "error");
+        if (!email) {
+          playSound("error");
+          showAuthStatus("Please enter your @carlislestudents.org email prefix.", "error");
           return;
         }
-        if (!password || password.length < 6) {
+        if (password.length < 6) {
+          playSound("error");
           showAuthStatus("Password must be at least 6 characters.", "error");
+          return;
+        }
+        if (!supabaseClient) {
+          playSound("error");
+          showAuthStatus("Database connection unavailable. Please refresh and try again.", "error");
           return;
         }
 
         state.authSubmitting = true;
         els.authSubmitBtn.disabled = true;
-        els.authSubmitBtn.textContent = state.authMode === "signup" ? "Creating Account..." : "Signing In...";
         clearAuthStatus();
 
         try {
           if (state.authMode === "signup") {
-            const redirectUrl = window.location.href.split("#")[0].split("?")[0];
-            const signUpPayload = {
+            const existingUser = await fetchUserRowByUsername(username);
+            if (existingUser) {
+              throw new Error("That Eclipse username is already taken.");
+            }
+
+            const { data, error } = await supabaseClient.auth.signUp({
               email,
               password,
               options: {
-                emailRedirectTo: redirectUrl,
                 data: {
                   username,
                   display_name: username,
@@ -2429,57 +2468,86 @@
                   email
                 }
               }
-            };
-            const { data, error } = await supabaseClient.auth.signUp(signUpPayload);
-            if (error) throw error;
-
-            if (data && data.session && data.user) {
-              pendingVerificationEmail = "";
-              playSound("accept");
-              await syncSessionUser(data.user, email);
-            } else {
-              pendingVerificationEmail = email;
-              playSound("accept");
-              showAuthStatus(
-                `Confirmation email sent to ${email}! Open the link in your inbox to verify your Eclipse login, then sign in.`,
-                "success",
-                true
-              );
-            }
-          } else {
-            // Try logging in with the @carlislestudents.org email first, falling back to existing username-linked email
-            let signInResult = await supabaseClient.auth.signInWithPassword({
-              email,
-              password
             });
 
-            if (signInResult.error) {
-              const fallbackEmail = await findLoginEmailForUsername(username);
-              if (fallbackEmail && fallbackEmail.toLowerCase() !== email.toLowerCase()) {
-                const retryResult = await supabaseClient.auth.signInWithPassword({
-                  email: fallbackEmail,
-                  password
-                });
-                if (!retryResult.error) {
-                  signInResult = retryResult;
-                }
+            if (error && !String(error.message || "").toLowerCase().includes("already registered")) {
+              throw error;
+            }
+
+            let activeUser = data && data.user ? data.user : null;
+            if (!data || !data.session) {
+              const immediateLogin = await supabaseClient.auth.signInWithPassword({
+                email,
+                password
+              });
+              if (!immediateLogin.error && immediateLogin.data && immediateLogin.data.user) {
+                activeUser = immediateLogin.data.user;
               }
             }
 
-            if (signInResult.error) throw signInResult.error;
-
+            const createdRow = await createOrSyncUsersRow(activeUser, username, email, password);
             playSound("accept");
-            if (signInResult.data && signInResult.data.user) {
-              await syncSessionUser(signInResult.data.user, email);
+            await completeAuthenticatedSession(activeUser, createdRow, email);
+          } else {
+            // 1. Look up the user directly in the `users` table first
+            const userRecord = await fetchUserRowByUsername(username);
+
+            if (userRecord && isRecordBanned(userRecord)) {
+              throw new Error("Your Eclipse account is banned from accessing Lunar Hub.");
             }
+
+            // 2. Check password directly against the `users` table if stored there
+            const matchedTablePassword = await verifyTablePassword(userRecord, password);
+            if (userRecord && matchedTablePassword) {
+              playSound("accept");
+              await completeAuthenticatedSession(null, userRecord, email);
+              return;
+            }
+
+            // 3. Try Supabase Auth using existing record email, entered school email, or Eclipse synthetic emails
+            const candidateEmails = [];
+            if (userRecord && userRecord.email) candidateEmails.push(userRecord.email);
+            candidateEmails.push(email);
+            normalizeUsernameCandidates(username).forEach((cand) => {
+              if (!candidateEmails.includes(cand)) candidateEmails.push(cand);
+            });
+
+            let authedUser = null;
+            let lastAuthError = null;
+
+            for (const candidate of candidateEmails) {
+              const res = await supabaseClient.auth.signInWithPassword({
+                email: candidate,
+                password
+              });
+              if (!res.error && res.data && res.data.user) {
+                authedUser = res.data.user;
+                break;
+              }
+              lastAuthError = res.error;
+            }
+
+            if (authedUser) {
+              const syncedRecord =
+                userRecord || (await createOrSyncUsersRow(authedUser, username, email, password));
+              playSound("accept");
+              await completeAuthenticatedSession(authedUser, syncedRecord, email);
+              return;
+            }
+
+            if (!userRecord) {
+              throw new Error("No Eclipse account found with that username.");
+            }
+            throw new Error(
+              (lastAuthError && lastAuthError.message) || "Incorrect password for this Eclipse account."
+            );
           }
         } catch (err) {
           playSound("error");
-          showAuthStatus(err && err.message ? err.message : "Unable to complete authentication.", "error");
+          showAuthStatus(err && err.message ? err.message : "Authentication failed.", "error");
         } finally {
           state.authSubmitting = false;
           els.authSubmitBtn.disabled = false;
-          els.authSubmitBtn.textContent = state.authMode === "signup" ? "Create Eclipse Account" : "Log In with Eclipse";
         }
       }
 
@@ -2489,189 +2557,143 @@
           try {
             await supabaseClient.auth.signOut();
           } catch (e) {
-            // Ignore signOut network errors
+            // Continue local sign out
           }
         }
-        await syncSessionUser(null);
-      }
-
-      async function initSupabaseAuth() {
+        saveLocalEclipseSession(null);
+        state.currentUser = null;
+        state.eclipseProfile = null;
+        renderAccountState();
         showLoginGate("login");
-        if (!supabaseClient) return;
-        try {
-          // Handle PKCE ?code= redirect from Brevo verification emails if present
-          const urlParams = new URLSearchParams(window.location.search);
-          const authCode = urlParams.get("code");
-          if (authCode && typeof supabaseClient.auth.exchangeCodeForSession === "function") {
-            await supabaseClient.auth.exchangeCodeForSession(authCode);
-            window.history.replaceState({}, document.title, window.location.pathname);
-          }
-
-          const { data } = await supabaseClient.auth.getSession();
-          if (data && data.session && data.session.user) {
-            await syncSessionUser(data.session.user);
-          }
-          supabaseClient.auth.onAuthStateChange((_event, session) => {
-            if (window.location.hash && window.location.hash.includes("access_token")) {
-              window.history.replaceState({}, document.title, window.location.pathname);
-            }
-            syncSessionUser(session ? session.user : null);
-          });
-        } catch (e) {
-          // Graceful fallback if offline
-        }
       }
 
+      /* =========================================================================
+         6. PUZZLE RENDERING & WORD VALIDATION
+         ========================================================================= */
       function getDynamicPlaceholder(token) {
         if (state.activePuzzle === "prefixle") {
           return `Starts with ${token}... (4+ letters)`;
         }
         if (state.activePuzzle === "rootle") {
-          return `Contains -${token}-... (4+ letters)`;
+          return `Contains ${token}... (4+ letters)`;
         }
-        return `Ends with -${token}... (4+ letters)`;
+        return `Ends with ${token}... (4+ letters)`;
       }
 
       function renderPromptTiles(token, config) {
         els.promptTilesContainer.innerHTML = "";
-
-        const makeDashTile = () => {
-          const dash = document.createElement("span");
-          dash.className = "px-2 py-2 text-lg sm:text-xl font-extrabold select-none";
-          dash.style.color = "var(--ink-muted)";
-          dash.textContent = "—";
-          return dash;
-        };
+        const wrapper = document.createElement("div");
+        wrapper.className = "inline-flex items-center gap-1.5 flex-wrap justify-center";
 
         if (state.activePuzzle === "rootle" || state.activePuzzle === "suffixle") {
-          els.promptTilesContainer.appendChild(makeDashTile());
+          const leadDash = document.createElement("span");
+          leadDash.className = "text-xl sm:text-2xl font-extrabold px-1";
+          leadDash.style.color = "var(--ink-muted)";
+          leadDash.textContent = "—";
+          wrapper.appendChild(leadDash);
         }
 
-        for (let i = 0; i < token.length; i++) {
+        token.split("").forEach((ch) => {
           const tile = document.createElement("span");
           tile.className =
-            "w-10 h-11 sm:w-12 sm:h-13 rounded-xl flex items-center justify-center font-extrabold text-lg sm:text-2xl shadow-sm border border-black/15 select-none";
+            "w-9 h-10 sm:w-11 sm:h-12 rounded-xl flex items-center justify-center text-lg sm:text-xl font-extrabold shadow-xs tile-pop";
           tile.style.backgroundColor = config.color;
           tile.style.color = config.textColor;
-          tile.textContent = token[i];
-          els.promptTilesContainer.appendChild(tile);
-        }
+          tile.textContent = ch;
+          wrapper.appendChild(tile);
+        });
 
         if (state.activePuzzle === "prefixle" || state.activePuzzle === "rootle") {
-          els.promptTilesContainer.appendChild(makeDashTile());
+          const trailDash = document.createElement("span");
+          trailDash.className = "text-xl sm:text-2xl font-extrabold px-1";
+          trailDash.style.color = "var(--ink-muted)";
+          trailDash.textContent = "—";
+          wrapper.appendChild(trailDash);
         }
+
+        els.promptTilesContainer.appendChild(wrapper);
+      }
+
+      function highlightTokenInWord(word, token, color) {
+        const upperWord = word.toUpperCase();
+        const upperToken = token.toUpperCase();
+        let idx = -1;
+
+        if (state.activePuzzle === "prefixle" && upperWord.startsWith(upperToken)) {
+          idx = 0;
+        } else if (state.activePuzzle === "suffixle" && upperWord.endsWith(upperToken)) {
+          idx = upperWord.length - upperToken.length;
+        } else if (state.activePuzzle === "rootle") {
+          idx = upperWord.indexOf(upperToken);
+        }
+
+        if (idx === -1) return upperWord;
+
+        const before = upperWord.slice(0, idx);
+        const match = upperWord.slice(idx, idx + upperToken.length);
+        const after = upperWord.slice(idx + upperToken.length);
+        return `${before}<span class="underline decoration-2 underline-offset-4" style="color:${color};">${match}</span>${after}`;
       }
 
       function renderWordSlots(token, config) {
         els.wordSlotsList.innerHTML = "";
-
-        for (let slotIdx = 0; slotIdx < 6; slotIdx++) {
-          const word = state.solvedWords[slotIdx];
+        for (let i = 0; i < 6; i++) {
+          const word = state.solvedWords[i];
           const row = document.createElement("div");
 
           if (word) {
             row.className =
-              "flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl surface-alt border tile-pop";
-
-            const leftGroup = document.createElement("div");
-            leftGroup.className = "flex items-center gap-2.5 flex-wrap";
-
-            const badge = document.createElement("span");
-            badge.className =
-              "w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0";
-            badge.style.backgroundColor = "var(--accent-btn)";
-            badge.style.color = "var(--accent-btn-text)";
-            badge.textContent = String(slotIdx + 1);
-            leftGroup.appendChild(badge);
-
-            const highlightRange = findAffixRange(word, token);
-            const lettersWrap = document.createElement("div");
-            lettersWrap.className = "flex flex-wrap gap-1";
-
-            for (let c = 0; c < word.length; c++) {
-              const charTile = document.createElement("span");
-              const isHighlighted = c >= highlightRange.start && c < highlightRange.end;
-              charTile.className =
-                "w-7 h-8 sm:w-8 sm:h-9 rounded-lg flex items-center justify-center text-xs sm:text-sm font-extrabold border";
-
-              if (isHighlighted) {
-                charTile.style.backgroundColor = config.color;
-                charTile.style.color = config.textColor;
-                charTile.style.borderColor = "rgba(0,0,0,0.18)";
-              } else {
-                charTile.style.backgroundColor = "var(--bg-surface)";
-                charTile.style.color = "var(--ink-primary)";
-                charTile.style.borderColor = "var(--border-subtle)";
-              }
-              charTile.textContent = word[c];
-              lettersWrap.appendChild(charTile);
-            }
-
-            leftGroup.appendChild(lettersWrap);
-            row.appendChild(leftGroup);
-
-            const lenPill = document.createElement("span");
-            lenPill.className = "text-[11px] font-semibold shrink-0";
-            lenPill.style.color = "var(--ink-secondary)";
-            lenPill.textContent = `${word.length} letters`;
-            row.appendChild(lenPill);
+              "flex items-center justify-between px-4 py-3 rounded-2xl surface-alt border tile-pop";
+            row.innerHTML = `
+              <div class="flex items-center gap-3">
+                <span class="w-6 h-6 rounded-full flex items-center justify-center text-xs font-extrabold text-white" style="background-color:${config.color};">
+                  ${i + 1}
+                </span>
+                <span class="text-sm sm:text-base font-extrabold tracking-wider" style="color:var(--ink-primary);">
+                  ${highlightTokenInWord(word, token, config.color)}
+                </span>
+              </div>
+              <span class="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md surface-card border" style="color:var(--ink-secondary);">
+                ${word.length} letters
+              </span>
+            `;
           } else {
             row.className =
-              "flex items-center gap-3 px-3.5 py-3 rounded-2xl border border-dashed surface-card/50";
-
-            const badge = document.createElement("span");
-            badge.className =
-              "w-6 h-6 rounded-full surface-alt text-xs font-bold flex items-center justify-center shrink-0";
-            badge.style.color = "var(--ink-muted)";
-            badge.textContent = String(slotIdx + 1);
-
-            const placeholderText = document.createElement("span");
-            placeholderText.className = "text-xs font-medium";
-            placeholderText.style.color = "var(--ink-muted)";
-            placeholderText.textContent = `Word slot #${slotIdx + 1}`;
-
-            row.appendChild(badge);
-            row.appendChild(placeholderText);
+              "flex items-center justify-between px-4 py-3 rounded-2xl border border-dashed opacity-65";
+            row.style.borderColor = "var(--border-subtle)";
+            row.innerHTML = `
+              <div class="flex items-center gap-3">
+                <span class="w-6 h-6 rounded-full surface-alt flex items-center justify-center text-xs font-bold" style="color:var(--ink-muted);">
+                  ${i + 1}
+                </span>
+                <span class="text-xs sm:text-sm font-medium" style="color:var(--ink-muted);">
+                  Empty slot
+                </span>
+              </div>
+            `;
           }
 
           els.wordSlotsList.appendChild(row);
         }
       }
 
-      function findAffixRange(word, token) {
-        if (state.activePuzzle === "prefixle") {
-          return { start: 0, end: token.length };
-        }
-        if (state.activePuzzle === "suffixle") {
-          return { start: word.length - token.length, end: word.length };
-        }
-        const idx = word.indexOf(token);
-        return idx >= 0 ? { start: idx, end: idx + token.length } : { start: -1, end: -1 };
-      }
-
       function renderSampleWords(prompt) {
         els.sampleWordsContainer.innerHTML = "";
-        const solvedSet = new Set(state.solvedWords);
-        const candidates = prompt.words
-          .map((w) => w.toUpperCase())
-          .filter((w) => !solvedSet.has(w))
-          .slice(0, 6);
+        const solvedSet = new Set(state.solvedWords.map((w) => w.toLowerCase()));
+        const extras = prompt.words.filter((w) => !solvedSet.has(w.toLowerCase())).slice(0, 8);
 
-        candidates.forEach((word) => {
-          const pill = document.createElement("span");
-          pill.className =
-            "px-2.5 py-1 rounded-lg surface-card border text-xs font-bold tracking-wide";
-          pill.style.color = "var(--ink-primary)";
-          pill.textContent = word;
-          els.sampleWordsContainer.appendChild(pill);
+        extras.forEach((word) => {
+          const badge = document.createElement("span");
+          badge.className =
+            "px-2.5 py-1 rounded-lg surface-card border text-xs font-bold uppercase tracking-wide";
+          badge.style.color = "var(--ink-primary)";
+          badge.textContent = word;
+          els.sampleWordsContainer.appendChild(badge);
         });
       }
 
-      /* =========================================================================
-         9. WORD VALIDATION ENGINE
-         ========================================================================= */
-      function setFeedback(msg, tone) {
-        els.feedbackMessage.textContent = msg;
+      function setFeedback(text, tone) {
+        els.feedbackMessage.textContent = text;
         if (tone === "error") {
           els.feedbackMessage.style.color = "#EF4444";
         } else if (tone === "success") {
@@ -2681,44 +2703,26 @@
         }
       }
 
-      function triggerShake(message) {
-        playSound("error");
-        setFeedback(message, "error");
+      function triggerShake() {
         els.inputWrapper.classList.remove("shake-input");
         void els.inputWrapper.offsetWidth;
         els.inputWrapper.classList.add("shake-input");
       }
 
-      async function isRealEnglishWord(wordUpper, prompt) {
-        const lower = wordUpper.toLowerCase();
-
+      async function validateWordWithDictionary(word, prompt) {
+        const lower = word.toLowerCase();
         if (prompt.words.some((w) => w.toLowerCase() === lower)) {
           return true;
         }
-
-        for (const key of Object.keys(PUZZLE_BANK)) {
-          for (const item of PUZZLE_BANK[key].items) {
-            if (item.words.some((w) => w.toLowerCase() === lower)) {
-              return true;
-            }
-          }
-        }
-
         if (dictionaryCache.has(lower)) {
           return dictionaryCache.get(lower);
         }
 
         try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 3500);
-          const response = await fetch(
-            `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(lower)}`,
-            { signal: controller.signal }
-          );
-          clearTimeout(timeoutId);
-          const valid = response.ok;
-          dictionaryCache.set(lower, valid);
-          return valid;
+          const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(lower)}`);
+          const isValid = res.ok;
+          dictionaryCache.set(lower, isValid);
+          return isValid;
         } catch (err) {
           return false;
         }
@@ -2726,200 +2730,183 @@
 
       async function handleWordSubmit(event) {
         event.preventDefault();
-        if (!state.currentUser) {
-          showLoginGate("login");
-          return;
-        }
         if (state.isValidating || state.solvedWords.length >= 6) return;
 
-        const raw = els.wordInput.value.trim().toUpperCase();
+        const raw = (els.wordInput.value || "").trim().toUpperCase();
         const prompt = getCurrentPrompt();
         const token = prompt.token.toUpperCase();
 
-        if (!raw) {
-          triggerShake("Enter a word first.");
-          return;
-        }
+        if (!raw) return;
 
         if (!/^[A-Z]+$/.test(raw)) {
-          triggerShake("Letters A–Z only.");
+          playSound("error");
+          triggerShake();
+          setFeedback("Letters only (A–Z).", "error");
           return;
         }
 
         if (raw.length < 4) {
-          triggerShake("At least 4 letters required.");
+          playSound("error");
+          triggerShake();
+          setFeedback("Word must be at least 4 letters long.", "error");
+          return;
+        }
+
+        if (raw === token) {
+          playSound("error");
+          triggerShake();
+          setFeedback(`Enter a full word beyond just "${token}".`, "error");
+          return;
+        }
+
+        if (state.activePuzzle === "prefixle" && !raw.startsWith(token)) {
+          playSound("error");
+          triggerShake();
+          setFeedback(`Word must start with ${token}-.`, "error");
+          return;
+        }
+
+        if (state.activePuzzle === "rootle" && !raw.includes(token)) {
+          playSound("error");
+          triggerShake();
+          setFeedback(`Word must contain -${token}-.`, "error");
+          return;
+        }
+
+        if (state.activePuzzle === "suffixle" && !raw.endsWith(token)) {
+          playSound("error");
+          triggerShake();
+          setFeedback(`Word must end with -${token}.`, "error");
           return;
         }
 
         if (state.solvedWords.includes(raw)) {
-          triggerShake(`"${raw}" is already in your list.`);
+          playSound("error");
+          triggerShake();
+          setFeedback(`You already found ${raw}!`, "error");
           return;
-        }
-
-        if (state.activePuzzle === "prefixle") {
-          if (!raw.startsWith(token)) {
-            triggerShake(`Word must start with ${token}-.`);
-            return;
-          }
-          if (raw === token) {
-            triggerShake(`Add letters after ${token}-.`);
-            return;
-          }
-        } else if (state.activePuzzle === "rootle") {
-          if (!raw.includes(token)) {
-            triggerShake(`Word must contain -${token}-.`);
-            return;
-          }
-          if (raw === token) {
-            triggerShake(`Must be longer than the bare root ${token}.`);
-            return;
-          }
-        } else if (state.activePuzzle === "suffixle") {
-          if (!raw.endsWith(token)) {
-            triggerShake(`Word must end with -${token}.`);
-            return;
-          }
-          if (raw === token) {
-            triggerShake(`Add a stem before -${token}.`);
-            return;
-          }
         }
 
         state.isValidating = true;
         els.wordSubmitBtn.disabled = true;
         setFeedback("Checking dictionary...", "neutral");
 
-        const validWord = await isRealEnglishWord(raw, prompt);
-
+        const valid = await validateWordWithDictionary(raw, prompt);
         state.isValidating = false;
-        els.wordSubmitBtn.disabled = false;
 
-        if (!validWord) {
-          triggerShake(`"${raw}" was not recognized as a valid English word.`);
-          els.wordInput.focus();
+        if (!valid) {
+          els.wordSubmitBtn.disabled = false;
+          playSound("error");
+          triggerShake();
+          setFeedback(`"${raw}" was not recognized in our dictionary.`, "error");
           return;
         }
 
         state.solvedWords.push(raw);
+        els.wordInput.value = "";
+
         if (state.mode === "daily") {
           saveDailyProgress(state.activePuzzle, state.solvedWords);
         }
 
-        els.wordInput.value = "";
-        const remaining = 6 - state.solvedWords.length;
-        if (remaining > 0) {
-          playSound("accept");
-          setFeedback(`Nice! ${raw} accepted (${remaining} left).`, "success");
-        } else {
+        if (state.solvedWords.length >= 6) {
           playSound("fanfare");
           launchConfetti();
           setFeedback("All 6 words solved!", "success");
+        } else {
+          playSound("accept");
+          setFeedback(`Nice! ${6 - state.solvedWords.length} more to go.`, "success");
         }
 
         renderArena();
-        if (remaining > 0) {
+        if (state.solvedWords.length < 6) {
           els.wordInput.focus();
         }
       }
 
-      /* =========================================================================
-         10. SHARE RESULTS HELPER
-         ========================================================================= */
       function copyShareSummary() {
         const config = PUZZLE_BANK[state.activePuzzle];
-        const prompt = getCurrentPrompt();
-        const label = state.mode === "daily" ? getTodayKey() : "Inf Mode";
-        const affixFormatted =
-          state.activePuzzle === "prefixle"
-            ? `${prompt.token}-`
-            : state.activePuzzle === "rootle"
-            ? `-${prompt.token}-`
-            : `-${prompt.token}`;
+        const modeLabel = state.mode === "daily" ? `Daily (${getTodayKey()})` : "Inf Mode";
+        const blocks = state.solvedWords.map(() => "🟩").join("");
+        const summary = `Lunar Hub — ${config.title} ${modeLabel}\n${blocks} (${state.solvedWords.length}/6)`;
 
-        const summary = [
-          `Lunar Hub · ${config.title} (${label})`,
-          `Prompt: ${affixFormatted} · 6/6 Solved`,
-          state.solvedWords.map((w, i) => `${i + 1}. ${w}`).join("\n")
-        ].join("\n");
-
-        const tempArea = document.createElement("textarea");
-        tempArea.value = summary;
-        tempArea.style.position = "fixed";
-        tempArea.style.opacity = "0";
-        document.body.appendChild(tempArea);
-        tempArea.select();
-        try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(summary).then(() => {
+            playSound("accept");
+            els.shareResultBtn.textContent = "Copied!";
+            setTimeout(() => {
+              els.shareResultBtn.textContent = "Copy Results";
+            }, 1800);
+          });
+        } else {
+          const temp = document.createElement("textarea");
+          temp.value = summary;
+          document.body.appendChild(temp);
+          temp.select();
           document.execCommand("copy");
-          playSound("click");
-          els.shareResultBtn.textContent = "Copied to Clipboard!";
+          document.body.removeChild(temp);
+          playSound("accept");
+          els.shareResultBtn.textContent = "Copied!";
           setTimeout(() => {
             els.shareResultBtn.textContent = "Copy Results";
-          }, 2200);
-        } catch (err) {
-          els.shareResultBtn.textContent = "Ready to Share";
+          }, 1800);
         }
-        document.body.removeChild(tempArea);
       }
 
       /* =========================================================================
-         11. EVENT WIRING & INITIALIZATION
+         7. EVENT BINDINGS & INITIALIZATION
          ========================================================================= */
-      function init() {
-        loadPreferences();
-        els.editorialDateDisplay.textContent = formatEditorialDate();
-        updateHubBadges();
-        initSupabaseAuth();
-        // Eclipse Auth gate & banner listeners
-        els.headerAccountBtn.addEventListener("click", () => {
-          playSound("click");
-          if (!state.currentUser) {
-            showLoginGate("login");
-            els.authUsernameInput.focus();
-          } else {
-            showHub();
-          }
-        });
-        els.bannerLogoutBtn.addEventListener("click", handleEclipseLogout);
+      function bindEvents() {
         els.authTabLogin.addEventListener("click", () => {
           playSound("click");
           setAuthModalMode("login");
         });
+
         els.authTabSignup.addEventListener("click", () => {
           playSound("click");
           setAuthModalMode("signup");
         });
+
         els.authEmailInput.addEventListener("input", () => {
           const cleaned = els.authEmailInput.value.replace(/@.*$/, "");
           if (cleaned !== els.authEmailInput.value) {
             els.authEmailInput.value = cleaned;
           }
         });
-        els.resendConfirmBtn.addEventListener("click", handleResendConfirmation);
+
         els.eclipseAuthForm.addEventListener("submit", handleEclipseAuthSubmit);
+        els.bannerLogoutBtn.addEventListener("click", handleEclipseLogout);
+
+        els.headerAccountBtn.addEventListener("click", () => {
+          playSound("click");
+          if (state.currentUser) {
+            showHub();
+          } else {
+            showLoginGate("login");
+          }
+        });
 
         // Brand logo & Back button
         els.brandHomeBtn.addEventListener("click", () => {
           playSound("click");
-          if (!state.currentUser) {
-            showLoginGate("login");
-            return;
-          }
           showHub();
         });
+
         els.backToHubBtn.addEventListener("click", () => {
           playSound("click");
           showHub();
         });
 
-        // Search bar listeners
+        // Search input
         els.hubSearchInput.addEventListener("input", filterHubCards);
         els.clearSearchBtn.addEventListener("click", () => {
+          playSound("click");
           els.hubSearchInput.value = "";
           filterHubCards();
           els.hubSearchInput.focus();
         });
 
-        // Hub built-in puzzle cards
+        // Playable tile clicks
         els.playablesGrid.querySelectorAll("[data-playable]").forEach((btn) => {
           btn.addEventListener("click", () => {
             const key = btn.getAttribute("data-playable");
@@ -2927,7 +2914,7 @@
           });
         });
 
-        // Arena quick-switch tabs
+        // Arena switcher tabs
         els.puzzleTabs.forEach((tab) => {
           tab.addEventListener("click", () => {
             const key = tab.getAttribute("data-switch-puzzle");
@@ -2935,60 +2922,38 @@
           });
         });
 
-        // Daily vs Inf Mode toggle
+        // Daily / Inf mode buttons
         els.modeDailyBtn.addEventListener("click", () => {
           if (state.mode === "daily") return;
-          playSound("click");
-          state.mode = "daily";
-          state.solvedWords = loadDailyProgress(state.activePuzzle);
-          setFeedback("", "neutral");
-          els.wordInput.value = "";
-          renderArena();
-          els.wordInput.focus();
+          openPuzzle(state.activePuzzle, "daily");
         });
 
         els.modeInfBtn.addEventListener("click", () => {
           if (state.mode === "inf") return;
-          playSound("click");
-          state.mode = "inf";
-          const items = PUZZLE_BANK[state.activePuzzle].items;
-          state.infPromptIndex = pickRandomIndex(items.length, state.dailyPromptIndex);
-          state.solvedWords = [];
-          setFeedback("", "neutral");
-          els.wordInput.value = "";
-          renderArena();
-          els.wordInput.focus();
+          openPuzzle(state.activePuzzle, "inf");
         });
 
-        // Inf Mode New Random / Retry button
         els.newRandomPromptBtn.addEventListener("click", () => {
           playSound("click");
           const items = PUZZLE_BANK[state.activePuzzle].items;
           state.infPromptIndex = pickRandomIndex(items.length, state.infPromptIndex);
           state.solvedWords = [];
-          setFeedback("New random challenge loaded!", "neutral");
-          els.wordInput.value = "";
-          renderArena();
-          els.wordInput.focus();
-        });
-
-        // Completion CTA
-        els.playInfFromWinBtn.addEventListener("click", () => {
-          playSound("click");
-          state.mode = "inf";
-          const items = PUZZLE_BANK[state.activePuzzle].items;
-          state.infPromptIndex = pickRandomIndex(items.length, state.infPromptIndex);
-          state.solvedWords = [];
           setFeedback("", "neutral");
           els.wordInput.value = "";
           renderArena();
           els.wordInput.focus();
         });
 
-        els.shareResultBtn.addEventListener("click", copyShareSummary);
+        // Word form submit
         els.wordSubmitForm.addEventListener("submit", handleWordSubmit);
 
-        // Bottom-Right Settings Controls
+        // Completion actions
+        els.shareResultBtn.addEventListener("click", copyShareSummary);
+        els.playInfFromWinBtn.addEventListener("click", () => {
+          openPuzzle(state.activePuzzle, "inf");
+        });
+
+        // Bottom-right Settings drawer
         els.settingsTriggerBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           playSound("click");
@@ -2998,6 +2963,12 @@
         els.closeSettingsBtn.addEventListener("click", () => {
           playSound("click");
           toggleSettingsPopover(false);
+        });
+
+        document.addEventListener("click", (e) => {
+          if (state.settingsOpen && els.settingsContainer && !els.settingsContainer.contains(e.target)) {
+            toggleSettingsPopover(false);
+          }
         });
 
         els.darkModeToggle.addEventListener("click", () => {
@@ -3013,10 +2984,10 @@
         });
 
         els.resetDailyBtn.addEventListener("click", () => {
-          const today = getTodayKey();
+          playSound("click");
           ["prefixle", "rootle", "suffixle"].forEach((key) => {
             try {
-              localStorage.removeItem(getStorageKey(key, today));
+              localStorage.removeItem(getStorageKey(key, getTodayKey()));
             } catch (e) {
               // Ignore
             }
@@ -3024,31 +2995,51 @@
           updateHubBadges();
           if (state.activeView === "arena" && state.mode === "daily") {
             state.solvedWords = [];
-            setFeedback("Today's daily progress cleared.", "neutral");
+            setFeedback("Today's daily progress has been reset.", "neutral");
             renderArena();
           }
-          playSound("click");
-          els.resetDailyBtn.textContent = "Daily Progress Cleared!";
-          setTimeout(() => {
-            els.resetDailyBtn.textContent = "Reset Today's Daily Progress";
-          }, 1800);
-        });
-
-        // Close Settings popover when clicking outside or pressing Escape
-        document.addEventListener("click", (e) => {
-          if (state.settingsOpen && !els.settingsContainer.contains(e.target)) {
-            toggleSettingsPopover(false);
-          }
-        });
-
-        document.addEventListener("keydown", (e) => {
-          if (e.key === "Escape") {
-            if (state.settingsOpen) toggleSettingsPopover(false);
-          }
+          toggleSettingsPopover(false);
         });
       }
 
-      window.addEventListener("DOMContentLoaded", init);
+      async function init() {
+        loadPreferences();
+        if (els.editorialDateDisplay) {
+          els.editorialDateDisplay.textContent = formatEditorialDate();
+        }
+        bindEvents();
+        updateHubBadges();
+
+        if (supabaseClient) {
+          try {
+            const { data } = await supabaseClient.auth.getSession();
+            if (data && data.session && data.session.user) {
+              const ok = await completeAuthenticatedSession(data.session.user, null);
+              if (ok) return;
+            }
+          } catch (e) {
+            // Fall through to saved `users` table session
+          }
+
+          const savedRecord = loadLocalEclipseSession();
+          if (savedRecord && (savedRecord.id || savedRecord.username)) {
+            const freshRecord =
+              (savedRecord.id ? await fetchUserRowById(savedRecord.id) : null) ||
+              (savedRecord.username ? await fetchUserRowByUsername(savedRecord.username) : null);
+            if (freshRecord) {
+              const ok = await completeAuthenticatedSession(null, freshRecord);
+              if (ok) return;
+            } else {
+              saveLocalEclipseSession(null);
+            }
+          }
+        }
+
+        renderAccountState();
+        showLoginGate("login");
+      }
+
+      init();
     })();
   </script>
 </body>
