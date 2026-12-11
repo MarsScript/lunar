@@ -1,10 +1,11 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />å
+  <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Lunar Player — Daily Word Puzzles &amp; Curated Playables</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet" />
@@ -167,8 +168,23 @@
       100% { opacity: 1; transform: translateY(0) scale(1); }
     }
 
+    @keyframes viewEnter {
+      0% { opacity: 0; transform: translateY(14px) scale(0.985); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    @keyframes cardRise {
+      0% { opacity: 0; transform: translateY(20px) scale(0.94); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    @keyframes gentleFloat {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-4px); }
+    }
+
     .tile-pop {
-      animation: popIn 0.26s cubic-bezier(0.2, 0.85, 0.3, 1.15) forwards;
+      animation: popIn 0.28s cubic-bezier(0.2, 0.85, 0.3, 1.15) forwards;
     }
 
     .shake-input {
@@ -176,7 +192,36 @@
     }
 
     .popover-animate {
-      animation: popoverIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      animation: popoverIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .view-animate {
+      animation: viewEnter 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .float-emblem {
+      animation: gentleFloat 3.6s ease-in-out infinite;
+    }
+
+    .playables-grid.animate-cards .playable-card {
+      opacity: 0;
+      animation: cardRise 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .playables-grid.animate-cards .playable-card:nth-child(1) { animation-delay: 0.03s; }
+    .playables-grid.animate-cards .playable-card:nth-child(2) { animation-delay: 0.08s; }
+    .playables-grid.animate-cards .playable-card:nth-child(3) { animation-delay: 0.13s; }
+    .playables-grid.animate-cards .playable-card:nth-child(4) { animation-delay: 0.18s; }
+    .playables-grid.animate-cards .playable-card:nth-child(5) { animation-delay: 0.23s; }
+    .playables-grid.animate-cards .playable-card:nth-child(6) { animation-delay: 0.28s; }
+
+    button, a.playable-card, input {
+      transition:
+        transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 0.24s ease,
+        border-color 0.24s ease,
+        color 0.24s ease,
+        box-shadow 0.24s ease,
+        opacity 0.22s ease;
     }
 
     /* Toggle Switch */
@@ -269,7 +314,7 @@
       <div class="flex items-center gap-2.5 text-xs font-medium">
         <span
           id="dailySummaryPill"
-          class="px-3 py-1.5 rounded-full border surface-alt font-semibold tracking-tight"
+          class="hidden md:inline-block px-3 py-1.5 rounded-full border surface-alt font-semibold tracking-tight"
           style="color: var(--ink-primary);"
         >
           0/3 Daily Solved
@@ -279,17 +324,186 @@
           class="hidden sm:inline-block px-3 py-1.5 rounded-full border surface-alt"
           style="color: var(--ink-secondary);"
         ></span>
+        <!-- Top-Right Eclipse Account Button -->
+        <button
+          id="headerAccountBtn"
+          type="button"
+          class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border surface-alt hover:opacity-90 transition-opacity font-semibold"
+          style="color: var(--ink-primary);"
+        >
+          <span id="headerAccountAvatar" class="w-5 h-5 rounded-full bg-[#141413] text-[#F7DA21] flex items-center justify-center text-[10px] font-bold overflow-hidden shrink-0">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+              <circle cx="12" cy="7" r="4"></circle>
+            </svg>
+          </span>
+          <span id="headerAccountLabel">Account</span>
+        </button>
       </div>
     </div>
   </header>
 
+  <!-- ECLIPSE ACCOUNT SYNC NOTICE BANNER (DIRECTLY BELOW HEADER) -->
+  <div id="eclipseSyncBanner" class="w-full border-b surface-alt/90 transition-all duration-300">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-3">
+      <!-- Logged-Out State -->
+      <div id="bannerSignedOut" class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-start sm:items-center gap-3">
+          <div class="w-8 h-8 rounded-xl bg-black text-white flex items-center justify-center shrink-0 border border-white/15 shadow-xs" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <path d="M5 4H19C20.66 4 22 5.34 22 7V13C22 14.66 20.66 16 19 16H12L7 20V16H5C3.34 16 2 14.66 2 13V7C2 5.34 3.34 4 5 4Z" fill="#FFFFFF"/>
+              <circle cx="7.5" cy="10" r="1.4" fill="#000000"/>
+              <circle cx="12" cy="10" r="1.4" fill="#000000"/>
+              <circle cx="16.5" cy="10" r="1.4" fill="#000000"/>
+            </svg>
+          </div>
+          <p class="text-xs sm:text-[13px] leading-snug" style="color: var(--ink-primary);">
+            <span class="font-bold">Using Eclipse?</span> You can use your Eclipse login to keep your PFP, display name, and account across both platforms.
+          </p>
+        </div>
+        <div class="flex items-center gap-2 self-end sm:self-center shrink-0">
+          <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+            Sign-In Required
+          </span>
+        </div>
+      </div>
+
+      <!-- Logged-In State -->
+      <div id="bannerSignedIn" class="hidden flex flex-wrap items-center justify-between gap-3 view-animate">
+        <div class="flex items-center gap-3">
+          <div id="bannerUserAvatar" class="w-9 h-9 rounded-full bg-[#141413] text-[#F7DA21] border border-black/15 flex items-center justify-center font-bold text-sm overflow-hidden shrink-0">
+            E
+          </div>
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span id="bannerUserName" class="text-xs sm:text-sm font-bold" style="color: var(--ink-primary);">Eclipse Member</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                Eclipse Account Synced
+              </span>
+            </div>
+            <p id="bannerUserEmail" class="text-[11px]" style="color: var(--ink-secondary);"></p>
+          </div>
+        </div>
+        <button
+          id="bannerLogoutBtn"
+          type="button"
+          class="px-3.5 py-1.5 rounded-xl surface-card border text-xs font-bold hover:border-red-500/60 hover:text-red-500 active:scale-95 transition-all"
+          style="color: var(--ink-secondary);"
+        >
+          Log Out
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- MAIN CONTENT CONTAINER -->
   <main class="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
 
-    <!-- ==================== VIEW 1: HUB VIEW ==================== -->
-    <section id="hubView" class="space-y-8">
-      <!-- Centered Search Bar directly below Header -->
-      <div class="max-w-xl mx-auto">
+    <!-- ==================== VIEW 0: MANDATORY ECLIPSE LOGIN GATE ==================== -->
+    <section id="loginGateView" class="max-w-md mx-auto py-4 sm:py-8 view-animate">
+      <div class="surface-card rounded-3xl border p-6 sm:p-8 shadow-xl relative overflow-hidden" style="box-shadow: var(--shadow-card);">
+        <!-- Header & Eclipse Sync Notice -->
+        <div class="text-center mb-6">
+          <div class="w-14 h-14 rounded-2xl bg-black text-white mx-auto mb-4 flex items-center justify-center border border-white/15 shadow-md float-emblem">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M5 4H19C20.66 4 22 5.34 22 7V13C22 14.66 20.66 16 19 16H12L7 20V16H5C3.34 16 2 14.66 2 13V7C2 5.34 3.34 4 5 4Z" fill="#FFFFFF"/>
+              <circle cx="7.5" cy="10" r="1.4" fill="#000000"/>
+              <circle cx="12" cy="10" r="1.4" fill="#000000"/>
+              <circle cx="16.5" cy="10" r="1.4" fill="#000000"/>
+            </svg>
+          </div>
+          <h2 class="font-editorial text-2xl font-bold" style="color: var(--ink-primary);">
+            Sign in to Lunar Player
+          </h2>
+          <p class="text-xs sm:text-[13px] mt-2 leading-relaxed" style="color: var(--ink-secondary);">
+            Log in or create an account before accessing playables. You can use your <span class="font-bold" style="color: var(--ink-primary);">Eclipse</span> login to keep your PFP, display name, and account across both platforms.
+          </p>
+        </div>
+
+        <!-- Mode Tabs: Log In vs Create Account -->
+        <div class="grid grid-cols-2 p-1 rounded-xl surface-alt border mb-5">
+          <button
+            id="authTabLogin"
+            type="button"
+            class="py-2 rounded-lg text-xs font-bold transition-all"
+          >
+            Log In
+          </button>
+          <button
+            id="authTabSignup"
+            type="button"
+            class="py-2 rounded-lg text-xs font-bold transition-all"
+          >
+            Create Account
+          </button>
+        </div>
+
+        <!-- Auth Form -->
+        <form id="eclipseAuthForm" class="space-y-3.5" novalidate>
+          <div id="authDisplayNameGroup" class="hidden">
+            <label for="authDisplayNameInput" class="block text-xs font-semibold mb-1.5" style="color: var(--ink-primary);">
+              Display Name <span class="font-normal" style="color: var(--ink-muted);">(optional)</span>
+            </label>
+            <input
+              id="authDisplayNameInput"
+              type="text"
+              placeholder="e.g. Mars"
+              autocomplete="nickname"
+              class="w-full px-3.5 py-2.5 rounded-xl surface-alt border text-sm focus:outline-none focus:ring-2 focus:ring-[#F7DA21]/40"
+              style="color: var(--ink-primary);"
+            />
+          </div>
+
+          <div>
+            <label for="authEmailInput" class="block text-xs font-semibold mb-1.5" style="color: var(--ink-primary);">
+              Email Address
+            </label>
+            <input
+              id="authEmailInput"
+              type="email"
+              required
+              placeholder="you@example.com"
+              autocomplete="email"
+              class="w-full px-3.5 py-2.5 rounded-xl surface-alt border text-sm focus:outline-none focus:ring-2 focus:ring-[#F7DA21]/40"
+              style="color: var(--ink-primary);"
+            />
+          </div>
+
+          <div>
+            <label for="authPasswordInput" class="block text-xs font-semibold mb-1.5" style="color: var(--ink-primary);">
+              Password
+            </label>
+            <input
+              id="authPasswordInput"
+              type="password"
+              required
+              minlength="6"
+              placeholder="At least 6 characters"
+              autocomplete="current-password"
+              class="w-full px-3.5 py-2.5 rounded-xl surface-alt border text-sm focus:outline-none focus:ring-2 focus:ring-[#F7DA21]/40"
+              style="color: var(--ink-primary);"
+            />
+          </div>
+
+          <!-- Inline Auth Status Message -->
+          <div id="authStatusBox" class="hidden p-3 rounded-xl text-xs font-semibold border popover-animate"></div>
+
+          <button
+            id="authSubmitBtn"
+            type="submit"
+            class="w-full py-3 rounded-xl text-sm font-bold hover:opacity-95 active:scale-98 disabled:opacity-50 mt-2 shadow-sm"
+            style="background-color: var(--accent-btn); color: var(--accent-btn-text);"
+          >
+            Log In with Eclipse
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 1: HUB VIEW (REQUIRES LOGIN) ==================== -->
+    <section id="hubView" class="hidden space-y-8">
+      <!-- Real-Time Search Bar -->
+      <div class="relative max-w-xl mx-auto">
         <div class="relative flex items-center">
           <span class="absolute left-4 pointer-events-none" style="color: var(--ink-muted);" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -299,81 +513,68 @@
           </span>
           <input
             id="hubSearchInput"
-            type="text"
-            placeholder="Search playables, puzzles, or titles..."
-            autocomplete="off"
-            aria-label="Search playables, puzzles, or titles"
-            class="w-full pl-11 pr-10 py-3.5 rounded-2xl surface-card border text-[15px] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#F7DA21]/40 transition-all"
+            type="search"
+            placeholder="Search playables..."
+            aria-label="Search playables"
+            class="w-full pl-11 pr-20 py-3.5 rounded-2xl surface-card border text-sm font-medium shadow-xs focus:outline-none focus:ring-2 focus:ring-[#F7DA21]/40"
             style="color: var(--ink-primary);"
           />
           <button
             id="clearSearchBtn"
             type="button"
-            aria-label="Clear search"
-            class="hidden absolute right-3 w-7 h-7 rounded-full surface-alt hover:opacity-80 flex items-center justify-center transition-opacity"
+            class="hidden absolute right-3 px-2.5 py-1 rounded-lg surface-alt border text-xs font-bold hover:opacity-80"
             style="color: var(--ink-secondary);"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-            </svg>
+            Clear
           </button>
         </div>
       </div>
 
-      <!-- 5-Item Single-Row Grid directly after Search Bar (Bespoke Illustrated Thumbnails, Zero Daily Spoilers) -->
+      <!-- 5-Column Playables Grid -->
       <div id="playablesGrid" class="playables-grid">
-
         <!-- 1. Prefixle Thumbnail -->
         <button
           type="button"
           data-playable="prefixle"
-          data-search="prefixle word puzzle prefix daily inf"
+          data-search="prefixle word puzzle prefix starter daily inf"
           class="playable-card text-left group"
-          style="background: linear-gradient(145deg, #0D9488 0%, #065F46 100%);"
+          style="background: linear-gradient(145deg, #10B981 0%, #047857 100%);"
         >
-          <!-- Bespoke Illustrated SVG Artwork -->
           <svg class="thumb-svg absolute inset-0 w-full h-full" viewBox="0 0 200 200" fill="none" aria-hidden="true">
             <defs>
-              <radialGradient id="prefGlow" cx="32%" cy="44%" r="55%">
-                <stop offset="0%" stop-color="#FDE047" stop-opacity="0.42"/>
-                <stop offset="100%" stop-color="#FDE047" stop-opacity="0"/>
+              <radialGradient id="preGlow" cx="32%" cy="45%" r="55%">
+                <stop offset="0%" stop-color="#A7F3D0" stop-opacity="0.45"/>
+                <stop offset="100%" stop-color="#A7F3D0" stop-opacity="0"/>
               </radialGradient>
             </defs>
-            <circle cx="64" cy="88" r="78" fill="url(#prefGlow)"/>
-            <!-- Subtle decorative grid lines -->
-            <path d="M0 135 H200 M0 48 H200" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
-            <!-- Highlighted Leading Starter Block + Trailing Blank Tiles -->
+            <circle cx="64" cy="90" r="76" fill="url(#preGlow)"/>
+            <path d="M0 135 H200 M0 48 H200" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1"/>
+            <!-- Highlighted Starter Tile Snapping into Trailing Blank Tiles -->
             <g transform="translate(22, 68)">
-              <!-- Leading Glowing Starter Tile -->
-              <rect x="0" y="0" width="54" height="44" rx="11" fill="#FDE047" stroke="#FEF08A" stroke-width="1.5"/>
-              <text x="27" y="27" text-anchor="middle" fill="#064E3B" font-family="Inter, sans-serif" font-weight="800" font-size="14" letter-spacing="1.2">PRE</text>
-              <!-- Directional Forward Beam -->
-              <path d="M58 22 H66" stroke="#FDE047" stroke-width="2.5" stroke-linecap="round"/>
-              <!-- Blank Letter Slots -->
+              <rect x="0" y="0" width="54" height="44" rx="11" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.5"/>
+              <text x="27" y="27" text-anchor="middle" fill="#065F46" font-family="Inter, sans-serif" font-weight="800" font-size="14" letter-spacing="1.2">PRE</text>
+              <path d="M58 22 H66" stroke="#ECFDF5" stroke-width="2.5" stroke-linecap="round"/>
               <rect x="70" y="3" width="24" height="38" rx="8" fill="#FFFFFF" fill-opacity="0.2" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.4"/>
               <rect x="100" y="3" width="24" height="38" rx="8" fill="#FFFFFF" fill-opacity="0.14" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.4"/>
               <rect x="130" y="3" width="24" height="38" rx="8" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.25" stroke-width="1.4"/>
             </g>
           </svg>
 
-          <!-- Top Badge -->
           <div class="relative z-10 p-3.5 flex items-center justify-between w-full">
             <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-black/25 text-white/95 backdrop-blur-xs">
-              Daily &middot; Inf
+              Word &bull; Prefix
             </span>
             <span
               id="badge-prefixle"
-              class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FDE047] text-[#064E3B] shadow-xs"
+              class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#ECFDF5] text-[#065F46] shadow-xs"
             >
               0/6
             </span>
           </div>
 
-          <!-- Bottom Title -->
           <div class="relative z-10 p-3.5 pt-6 bg-gradient-to-t from-black/55 via-black/25 to-transparent text-white">
             <div class="font-editorial font-bold text-base sm:text-lg leading-tight drop-shadow-xs">Prefixle</div>
-            <div class="text-[11px] font-medium text-emerald-100/90 mt-0.5">6 opening words</div>
+            <div class="text-[11px] font-medium text-emerald-100/90 mt-0.5">6 starter words</div>
           </div>
         </button>
 
@@ -408,7 +609,7 @@
 
           <div class="relative z-10 p-3.5 flex items-center justify-between w-full">
             <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-black/25 text-white/95 backdrop-blur-xs">
-              Daily &middot; Inf
+              Word &bull; Root
             </span>
             <span
               id="badge-rootle"
@@ -456,7 +657,7 @@
 
           <div class="relative z-10 p-3.5 flex items-center justify-between w-full">
             <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-black/25 text-white/95 backdrop-blur-xs">
-              Daily &middot; Inf
+              Word &bull; Suffix
             </span>
             <span
               id="badge-suffixle"
@@ -502,7 +703,7 @@
 
           <div class="relative z-10 p-3.5 flex items-center justify-between w-full">
             <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-white/12 text-white/90">
-              Classic
+              Strategy &bull; Blitz
             </span>
             <span class="w-6 h-6 rounded-full bg-white/15 text-white flex items-center justify-center" aria-hidden="true">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -542,7 +743,7 @@
 
           <div class="relative z-10 p-3.5 flex items-center justify-between w-full">
             <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-black/30 text-white/95">
-              Action
+              Action &bull; City
             </span>
             <span class="w-6 h-6 rounded-full bg-black/25 text-white flex items-center justify-center" aria-hidden="true">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -560,7 +761,7 @@
 
         <!-- 6. Eclipse Thumbnail (Row 2, Column 1 - External Link Button) -->
         <a
-          href="https://MarsScript.github.io/eclipse"
+          href="https://marsscript.github.io"
           target="_blank"
           rel="noopener noreferrer"
           data-search="eclipse chat social messaging external playable app"
@@ -689,109 +890,88 @@
           </div>
         </div>
 
-        <!-- Prompt Display Box -->
-        <div class="my-6 p-5 rounded-2xl surface-alt border text-center relative">
-          <div class="flex items-center justify-between text-xs font-semibold mb-3" style="color: var(--ink-secondary);">
-            <span id="promptBadgeLabel" class="uppercase tracking-wider">Today's Challenge</span>
-            <span
-              id="progressCounterLabel"
-              class="px-2.5 py-0.5 rounded-full surface-card border font-bold"
-              style="color: var(--ink-primary);"
-            >
-              0 / 6 Found
-            </span>
+        <!-- Prompt Display Card -->
+        <div class="my-6 p-5 sm:p-6 rounded-2xl surface-alt border text-center">
+          <div class="flex items-center justify-between text-xs font-bold uppercase tracking-wider mb-3" style="color: var(--ink-secondary);">
+            <span id="promptBadgeLabel">Daily Challenge</span>
+            <span id="progressCounterLabel">0 / 6 Found</span>
           </div>
 
-          <!-- Large Tactile Letter Tiles for the Affix/Root -->
-          <div id="promptTilesContainer" class="flex flex-wrap items-center justify-center gap-1.5 my-2"></div>
+          <div id="promptTilesContainer" class="flex items-center justify-center gap-1.5 sm:gap-2 my-3 flex-wrap"></div>
 
-          <!-- Origin / Meaning Clue -->
-          <p id="promptClueText" class="text-xs sm:text-sm mt-3 font-medium italic" style="color: var(--ink-secondary);"></p>
+          <p id="promptClueText" class="text-xs sm:text-sm font-medium mt-2" style="color: var(--ink-secondary);"></p>
 
-          <!-- Inf Mode New Random / Retry Action -->
-          <div id="infControlsRow" class="hidden mt-4 pt-3 border-t flex items-center justify-center gap-2.5" style="border-color: var(--border-subtle);">
+          <!-- Inf Mode New Random / Retry Control -->
+          <div id="infControlsRow" class="hidden mt-4 pt-3 border-t flex justify-center" style="border-color: var(--border-subtle);">
             <button
               id="newRandomPromptBtn"
               type="button"
-              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold tracking-wide transition-transform active:scale-95 shadow-xs"
-              style="background-color: var(--accent-btn); color: var(--accent-btn-text);"
+              class="inline-flex items-center gap-2 px-4 py-2 rounded-xl surface-card border text-xs font-bold hover:opacity-85 transition-opacity"
+              style="color: var(--ink-primary);"
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="23 4 23 10 17 10"></polyline>
                 <polyline points="1 20 1 14 7 14"></polyline>
                 <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
               </svg>
-              New Random / Retry
+              New Random Prompt
             </button>
           </div>
         </div>
 
-        <!-- Word Entry Form -->
-        <form id="wordSubmitForm" class="mb-3" autocomplete="off">
-          <div id="inputWrapper" class="flex items-stretch gap-2">
+        <!-- Word Submission Input -->
+        <form id="wordSubmitForm" class="mb-4" autocomplete="off">
+          <div id="inputWrapper" class="flex gap-2.5">
             <input
               id="wordInput"
               type="text"
-              placeholder="Type a 4+ letter word..."
-              aria-label="Enter a matching word"
-              spellcheck="false"
+              placeholder="Type a valid word (4+ letters)..."
               autocapitalize="characters"
-              class="flex-1 px-4 py-3.5 rounded-2xl surface-alt border-2 text-base sm:text-lg font-bold uppercase tracking-wider placeholder:font-normal placeholder:normal-case placeholder:tracking-normal focus:outline-none transition-colors"
+              spellcheck="false"
+              class="flex-1 px-4 py-3.5 rounded-2xl surface-alt border text-base sm:text-lg font-bold tracking-wider uppercase focus:outline-none focus:ring-2 focus:ring-[#F7DA21]/50 transition-all"
               style="color: var(--ink-primary);"
             />
             <button
               id="wordSubmitBtn"
               type="submit"
-              class="px-6 py-3.5 rounded-2xl disabled:opacity-45 font-bold text-sm sm:text-base transition-transform active:scale-95 shrink-0"
+              class="px-5 sm:px-6 py-3.5 rounded-2xl text-sm sm:text-base font-bold transition-transform active:scale-95 disabled:opacity-50 shrink-0"
               style="background-color: var(--accent-btn); color: var(--accent-btn-text);"
             >
               Enter
             </button>
           </div>
+          <p id="feedbackMessage" class="min-h-[22px] text-xs sm:text-sm font-semibold mt-2 px-1" aria-live="polite"></p>
         </form>
 
-        <!-- Live Inline Feedback Banner -->
-        <div class="min-h-[28px] mb-5 flex items-center justify-between px-1">
-          <p id="feedbackMessage" class="text-xs sm:text-sm font-semibold transition-opacity" style="color: var(--ink-secondary);"></p>
-          <span class="text-[11px]" style="color: var(--ink-muted);">Min. 4 letters</span>
-        </div>
-
-        <!-- 6 Numbered Word Slots -->
+        <!-- 6 Word Slots List -->
         <div id="wordSlotsList" class="space-y-2.5"></div>
 
-        <!-- Completion Card (Revealed when 6/6 words are found) -->
-        <div
-          id="completionCard"
-          class="hidden mt-7 p-6 rounded-2xl surface-alt border-2 text-center space-y-4"
-          style="border-color: var(--border-strong);"
-        >
-          <div class="inline-flex items-center justify-center w-11 h-11 rounded-full bg-[#141413] text-[#F7DA21]">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 6 9 17 4 12"></polyline>
-            </svg>
-          </div>
+        <!-- Victory / Completion Card -->
+        <div id="completionCard" class="hidden mt-6 p-5 sm:p-6 rounded-2xl surface-alt border text-center space-y-4">
           <div>
-            <h3 id="completionHeadline" class="font-editorial text-xl font-bold" style="color: var(--ink-primary);">
-              Brilliant! 6 of 6 Solved
+            <span class="inline-block px-3 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 mb-2">
+              6 / 6 Words Solved
+            </span>
+            <h3 id="completionHeadline" class="font-editorial text-xl sm:text-2xl font-bold" style="color: var(--ink-primary);">
+              Daily Challenge Complete!
             </h3>
             <p id="completionSubtext" class="text-xs sm:text-sm mt-1" style="color: var(--ink-secondary);">
-              You mastered today's vocabulary challenge.
+              You discovered 6 valid words matching today's prompt.
             </p>
           </div>
 
-          <!-- Sample / Bonus Words Showcase -->
           <div class="pt-2">
             <p class="text-[11px] font-bold uppercase tracking-wider mb-2" style="color: var(--ink-muted);">
-              More Valid Examples
+              More Possible Words
             </p>
             <div id="sampleWordsContainer" class="flex flex-wrap justify-center gap-1.5"></div>
           </div>
 
-          <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <div class="flex flex-wrap items-center justify-center gap-2.5 pt-2">
             <button
               id="shareResultBtn"
               type="button"
-              class="px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-transform active:scale-95"
+              class="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-transform active:scale-95"
               style="background-color: var(--accent-btn); color: var(--accent-btn-text);"
             >
               Copy Results
@@ -799,16 +979,15 @@
             <button
               id="playInfFromWinBtn"
               type="button"
-              class="px-5 py-2.5 rounded-xl surface-card border text-xs sm:text-sm font-bold hover:opacity-85 transition-opacity"
+              class="px-4 py-2.5 rounded-xl surface-card border text-xs sm:text-sm font-bold hover:opacity-85 transition-opacity"
               style="color: var(--ink-primary);"
             >
-              Try Inf Mode
+              Play Inf Mode &rarr;
             </button>
           </div>
         </div>
       </div>
     </section>
-
   </main>
 
   <!-- BOTTOM-RIGHT FLOATING SETTINGS & DARK MODE DRAWER -->
@@ -1399,6 +1578,17 @@
       /* =========================================================================
          2. APPLICATION STATE, PREFERENCES & WEB AUDIO SYNTHESIZER
          ========================================================================= */
+      const SUPABASE_URL = "https://ktifvnsfbcnccbreleeb.supabase.co";
+      const SUPABASE_KEY = "sb_publishable_DMfLelT7_ChPEfdAXOSAZA_coLoyCj0";
+      let supabaseClient = null;
+      try {
+        if (window.supabase && typeof window.supabase.createClient === "function") {
+          supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+        }
+      } catch (e) {
+        supabaseClient = null;
+      }
+
       const STORAGE_PREFIX = "lunar_player_v2_";
       const PREFS_KEY = `${STORAGE_PREFIX}prefs`;
       const dictionaryCache = new Map();
@@ -1413,7 +1603,11 @@
         isValidating: false,
         darkMode: false,
         soundEnabled: true,
-        settingsOpen: false
+        settingsOpen: false,
+        authMode: "login",
+        authSubmitting: false,
+        currentUser: null,
+        eclipseProfile: null
       };
 
       let audioCtx = null;
@@ -1623,6 +1817,219 @@
       }
 
       /* =========================================================================
+         4B. THEME, SETTINGS & HUB NAVIGATION RENDERERS
+         ========================================================================= */
+      function applyThemeAndPrefs(persist = true) {
+        const htmlEl = document.documentElement;
+        if (state.darkMode) {
+          htmlEl.classList.add("dark");
+        } else {
+          htmlEl.classList.remove("dark");
+        }
+
+        if (els.darkModeToggle) {
+          els.darkModeToggle.setAttribute("data-checked", String(state.darkMode));
+          els.darkModeToggle.setAttribute("aria-checked", String(state.darkMode));
+        }
+        if (els.themeStatusLabel) {
+          els.themeStatusLabel.textContent = state.darkMode
+            ? "Eclipse Obsidian active"
+            : "Daylight Ivory active";
+        }
+        if (els.settingsThemeDot) {
+          els.settingsThemeDot.style.backgroundColor = state.darkMode ? "#7C5CFF" : "#F59E0B";
+        }
+        if (els.soundToggle) {
+          els.soundToggle.setAttribute("data-checked", String(state.soundEnabled));
+          els.soundToggle.setAttribute("aria-checked", String(state.soundEnabled));
+        }
+        if (persist) {
+          savePreferences();
+        }
+      }
+
+      function toggleSettingsPopover(forceState) {
+        state.settingsOpen = typeof forceState === "boolean" ? forceState : !state.settingsOpen;
+        if (els.settingsPopover) {
+          els.settingsPopover.classList.toggle("hidden", !state.settingsOpen);
+        }
+        if (els.settingsTriggerBtn) {
+          els.settingsTriggerBtn.setAttribute("aria-expanded", String(state.settingsOpen));
+        }
+      }
+
+      function pickRandomIndex(listLength, excludeIndex) {
+        if (listLength <= 1) return 0;
+        let next = Math.floor(Math.random() * listLength);
+        if (next === excludeIndex) {
+          next = (next + 1) % listLength;
+        }
+        return next;
+      }
+
+      function updateHubBadges() {
+        const keys = ["prefixle", "rootle", "suffixle"];
+        let solvedCount = 0;
+
+        keys.forEach((key) => {
+          const progress = loadDailyProgress(key);
+          const count = Math.min(progress.length, 6);
+          if (count >= 6) solvedCount++;
+          const badgeEl = document.getElementById(`badge-${key}`);
+          if (badgeEl) {
+            badgeEl.textContent = count >= 6 ? "✓ 6/6" : `${count}/6`;
+          }
+        });
+
+        if (els.dailySummaryPill) {
+          els.dailySummaryPill.textContent = `${solvedCount}/3 Daily Solved`;
+        }
+      }
+
+      function filterHubCards() {
+        const query = (els.hubSearchInput.value || "").trim().toLowerCase();
+        els.clearSearchBtn.classList.toggle("hidden", query.length === 0);
+
+        const cards = els.playablesGrid.querySelectorAll("[data-search]");
+        let visibleCount = 0;
+
+        cards.forEach((card) => {
+          const haystack = (card.getAttribute("data-search") || "").toLowerCase();
+          const match = !query || haystack.includes(query);
+          card.classList.toggle("hidden", !match);
+          if (match) visibleCount++;
+        });
+
+        els.emptySearchState.classList.toggle("hidden", visibleCount > 0);
+      }
+
+      function showHub() {
+        if (!state.currentUser) {
+          showLoginGate();
+          return;
+        }
+        state.activeView = "hub";
+        els.loginGateView.classList.add("hidden");
+        els.arenaView.classList.add("hidden");
+        els.hubView.classList.remove("hidden");
+        els.hubView.classList.remove("view-animate");
+        void els.hubView.offsetWidth;
+        els.hubView.classList.add("view-animate");
+
+        els.playablesGrid.classList.remove("animate-cards");
+        void els.playablesGrid.offsetWidth;
+        els.playablesGrid.classList.add("animate-cards");
+        updateHubBadges();
+      }
+
+      function showLoginGate(defaultMode = "login") {
+        state.activeView = "gate";
+        els.hubView.classList.add("hidden");
+        els.arenaView.classList.add("hidden");
+        els.loginGateView.classList.remove("hidden");
+        els.loginGateView.classList.remove("view-animate");
+        void els.loginGateView.offsetWidth;
+        els.loginGateView.classList.add("view-animate");
+        setAuthModalMode(defaultMode);
+      }
+
+      function openPuzzle(puzzleKey, mode = "daily") {
+        if (!state.currentUser) {
+          showLoginGate("login");
+          return;
+        }
+        if (!PUZZLE_BANK[puzzleKey]) return;
+        playSound("click");
+        state.activeView = "arena";
+        state.activePuzzle = puzzleKey;
+        state.mode = mode;
+
+        const items = PUZZLE_BANK[puzzleKey].items;
+        state.dailyPromptIndex = computeDailyIndex(puzzleKey, items.length);
+
+        if (mode === "daily") {
+          state.solvedWords = loadDailyProgress(puzzleKey);
+        } else {
+          state.infPromptIndex = pickRandomIndex(items.length, state.dailyPromptIndex);
+          state.solvedWords = [];
+        }
+
+        setFeedback("", "neutral");
+        els.wordInput.value = "";
+        els.loginGateView.classList.add("hidden");
+        els.hubView.classList.add("hidden");
+        els.arenaView.classList.remove("hidden");
+        els.arenaView.classList.remove("view-animate");
+        void els.arenaView.offsetWidth;
+        els.arenaView.classList.add("view-animate");
+        renderArena();
+        setTimeout(() => els.wordInput.focus(), 40);
+      }
+
+      function renderArena() {
+        const config = PUZZLE_BANK[state.activePuzzle];
+        const prompt = getCurrentPrompt();
+        const token = prompt.token.toUpperCase();
+        const isComplete = state.solvedWords.length >= 6;
+
+        // Highlight active playable tab
+        els.puzzleTabs.forEach((tab) => {
+          const key = tab.getAttribute("data-switch-puzzle");
+          if (key === state.activePuzzle) {
+            tab.className = "puzzle-tab px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold surface-card shadow-xs transition-all";
+            tab.style.color = "var(--ink-primary)";
+          } else {
+            tab.className = "puzzle-tab px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold hover:opacity-80 transition-all";
+            tab.style.color = "var(--ink-secondary)";
+          }
+        });
+
+        // Header & Subtitle
+        els.arenaAccentDot.style.backgroundColor = config.color;
+        els.arenaTitle.textContent = config.title;
+        els.arenaSubtitle.textContent = config.subtitle;
+
+        // Mode Buttons
+        if (state.mode === "daily") {
+          els.modeDailyBtn.className = "px-3.5 py-1.5 rounded-lg text-xs font-bold surface-card shadow-xs transition-all";
+          els.modeDailyBtn.style.color = "var(--ink-primary)";
+          els.modeInfBtn.className = "px-3.5 py-1.5 rounded-lg text-xs font-semibold hover:opacity-80 transition-all";
+          els.modeInfBtn.style.color = "var(--ink-secondary)";
+          els.promptBadgeLabel.textContent = `Daily · ${formatEditorialDate()}`;
+          els.infControlsRow.classList.add("hidden");
+        } else {
+          els.modeInfBtn.className = "px-3.5 py-1.5 rounded-lg text-xs font-bold surface-card shadow-xs transition-all";
+          els.modeInfBtn.style.color = "var(--ink-primary)";
+          els.modeDailyBtn.className = "px-3.5 py-1.5 rounded-lg text-xs font-semibold hover:opacity-80 transition-all";
+          els.modeDailyBtn.style.color = "var(--ink-secondary)";
+          els.promptBadgeLabel.textContent = "Inf Mode · Endless Prompts";
+          els.infControlsRow.classList.remove("hidden");
+        }
+
+        els.progressCounterLabel.textContent = `${state.solvedWords.length} / 6 Found`;
+        renderPromptTiles(token, config);
+        els.promptClueText.textContent = prompt.clue;
+        els.wordInput.placeholder = getDynamicPlaceholder(token);
+        els.wordInput.disabled = isComplete;
+        els.wordSubmitBtn.disabled = isComplete;
+
+        renderWordSlots(token, config);
+
+        if (isComplete) {
+          els.completionCard.classList.remove("hidden");
+          els.completionHeadline.textContent =
+            state.mode === "daily" ? `${config.title} Daily Complete!` : "Round Complete!";
+          els.completionSubtext.textContent =
+            state.mode === "daily"
+              ? "Come back tomorrow for a fresh daily challenge, or jump into Inf Mode."
+              : "Ready for another? Hit New Random Prompt above for an endless streak.";
+          renderSampleWords(prompt);
+        } else {
+          els.completionCard.classList.add("hidden");
+        }
+      }
+
+      /* =========================================================================
          5. DOM REFERENCES
          ========================================================================= */
       const els = {
@@ -1669,200 +2076,263 @@
         themeStatusLabel: document.getElementById("themeStatusLabel"),
         settingsThemeDot: document.getElementById("settingsThemeDot"),
         soundToggle: document.getElementById("soundToggle"),
-        resetDailyBtn: document.getElementById("resetDailyBtn")
+        resetDailyBtn: document.getElementById("resetDailyBtn"),
+        // Eclipse Auth elements
+        loginGateView: document.getElementById("loginGateView"),
+        headerAccountBtn: document.getElementById("headerAccountBtn"),
+        headerAccountAvatar: document.getElementById("headerAccountAvatar"),
+        headerAccountLabel: document.getElementById("headerAccountLabel"),
+        bannerSignedOut: document.getElementById("bannerSignedOut"),
+        bannerSignedIn: document.getElementById("bannerSignedIn"),
+        bannerLogoutBtn: document.getElementById("bannerLogoutBtn"),
+        bannerUserAvatar: document.getElementById("bannerUserAvatar"),
+        bannerUserName: document.getElementById("bannerUserName"),
+        bannerUserEmail: document.getElementById("bannerUserEmail"),
+        authTabLogin: document.getElementById("authTabLogin"),
+        authTabSignup: document.getElementById("authTabSignup"),
+        eclipseAuthForm: document.getElementById("eclipseAuthForm"),
+        authDisplayNameGroup: document.getElementById("authDisplayNameGroup"),
+        authDisplayNameInput: document.getElementById("authDisplayNameInput"),
+        authEmailInput: document.getElementById("authEmailInput"),
+        authPasswordInput: document.getElementById("authPasswordInput"),
+        authStatusBox: document.getElementById("authStatusBox"),
+        authSubmitBtn: document.getElementById("authSubmitBtn")
       };
 
       /* =========================================================================
-         6. THEME, SETTINGS & HUB BADGE UPDATES
+         5B. ECLIPSE SUPABASE AUTHENTICATION (ONLY FOR SIGNUP, LOGIN & PFP SYNC)
          ========================================================================= */
-      function applyThemeAndPrefs(persist = true) {
-        const htmlEl = document.documentElement;
-        if (state.darkMode) {
-          htmlEl.classList.add("dark");
-          els.darkModeToggle.setAttribute("data-checked", "true");
-          els.darkModeToggle.setAttribute("aria-checked", "true");
-          els.themeStatusLabel.textContent = "Eclipse Obsidian active";
-          els.settingsThemeDot.style.backgroundColor = "#7C5CFF";
+      function resolveEclipseIdentity(user, profileRow) {
+        if (!user) return null;
+        const meta = user.user_metadata || {};
+        const email = user.email || "";
+        const emailPrefix = email.includes("@") ? email.split("@")[0] : "Eclipse Member";
+
+        const displayName =
+          (profileRow && (profileRow.display_name || profileRow.username || profileRow.full_name)) ||
+          meta.display_name ||
+          meta.full_name ||
+          meta.username ||
+          meta.name ||
+          emailPrefix;
+
+        const avatarUrl =
+          (profileRow && (profileRow.avatar_url || profileRow.pfp_url || profileRow.avatar)) ||
+          meta.avatar_url ||
+          meta.pfp_url ||
+          meta.picture ||
+          meta.avatar ||
+          "";
+
+        const initial = (displayName.trim()[0] || "E").toUpperCase();
+        return { displayName, avatarUrl, initial, email };
+      }
+
+      function renderAvatarInto(containerEl, identity) {
+        containerEl.innerHTML = "";
+        if (identity.avatarUrl) {
+          const img = document.createElement("img");
+          img.src = identity.avatarUrl;
+          img.alt = `${identity.displayName} PFP`;
+          img.className = "w-full h-full object-cover";
+          img.onerror = () => {
+            containerEl.textContent = identity.initial;
+          };
+          containerEl.appendChild(img);
         } else {
-          htmlEl.classList.remove("dark");
-          els.darkModeToggle.setAttribute("data-checked", "false");
-          els.darkModeToggle.setAttribute("aria-checked", "false");
-          els.themeStatusLabel.textContent = "Daylight Ivory active";
-          els.settingsThemeDot.style.backgroundColor = "#F59E0B";
+          containerEl.textContent = identity.initial;
+        }
+      }
+
+      function updateAuthUI() {
+        const user = state.currentUser;
+        if (!user) {
+          els.bannerSignedOut.classList.remove("hidden");
+          els.bannerSignedIn.classList.add("hidden");
+          els.headerAccountLabel.textContent = "Account";
+          els.headerAccountAvatar.innerHTML = `
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+              <circle cx="12" cy="7" r="4"></circle>
+            </svg>
+          `;
+          return;
         }
 
-        els.soundToggle.setAttribute("data-checked", state.soundEnabled ? "true" : "false");
-        els.soundToggle.setAttribute("aria-checked", state.soundEnabled ? "true" : "false");
+        const identity = resolveEclipseIdentity(user, state.eclipseProfile);
+        els.bannerSignedOut.classList.add("hidden");
+        els.bannerSignedIn.classList.remove("hidden");
+        els.bannerUserName.textContent = identity.displayName;
+        els.bannerUserEmail.textContent = identity.email;
+        els.headerAccountLabel.textContent = identity.displayName;
 
-        if (persist) savePreferences();
+        renderAvatarInto(els.bannerUserAvatar, identity);
+        renderAvatarInto(els.headerAccountAvatar, identity);
       }
 
-      function toggleSettingsPopover(forceState) {
-        state.settingsOpen = typeof forceState === "boolean" ? forceState : !state.settingsOpen;
-        els.settingsPopover.classList.toggle("hidden", !state.settingsOpen);
-        els.settingsTriggerBtn.setAttribute("aria-expanded", String(state.settingsOpen));
+      async function fetchEclipseProfileReadOnly(user) {
+        if (!supabaseClient || !user) return null;
+        try {
+          const { data, error } = await supabaseClient
+            .from("profiles")
+            .select("*")
+            .eq("id", user.id)
+            .maybeSingle();
+          if (!error && data) return data;
+        } catch (e) {
+          // Safe fallback to user_metadata if profiles table differs or is restricted
+        }
+        return null;
       }
 
-      function updateHubBadges() {
-        const keys = ["prefixle", "rootle", "suffixle"];
-        let completedPuzzles = 0;
+      async function syncSessionUser(user) {
+        const wasLoggedIn = Boolean(state.currentUser);
+        state.currentUser = user || null;
+        state.eclipseProfile = null;
+        updateAuthUI();
 
-        keys.forEach((key) => {
-          const solved = loadDailyProgress(key).length;
-          if (solved >= 6) completedPuzzles++;
-          const badge = document.getElementById(`badge-${key}`);
-          if (badge) {
-            badge.textContent = solved >= 6 ? "6/6 ★" : `${solved}/6`;
+        if (user) {
+          if (!wasLoggedIn || state.activeView === "gate") {
+            showHub();
           }
-        });
-
-        els.dailySummaryPill.textContent = `${completedPuzzles}/3 Daily Solved`;
-      }
-
-      /* =========================================================================
-         7. HUB SEARCH & NAVIGATION
-         ========================================================================= */
-      function filterHubCards() {
-        const query = els.hubSearchInput.value.trim().toLowerCase();
-        els.clearSearchBtn.classList.toggle("hidden", query.length === 0);
-
-        const cards = els.playablesGrid.querySelectorAll("[data-search]");
-        let visibleCount = 0;
-
-        cards.forEach((card) => {
-          const hay = card.getAttribute("data-search") || "";
-          const match = query === "" || hay.includes(query);
-          card.classList.toggle("hidden", !match);
-          if (match) visibleCount++;
-        });
-
-        els.playablesGrid.classList.toggle("hidden", visibleCount === 0);
-        els.emptySearchState.classList.toggle("hidden", visibleCount > 0);
-      }
-
-      function showHub() {
-        state.activeView = "hub";
-        els.arenaView.classList.add("hidden");
-        els.hubView.classList.remove("hidden");
-        updateHubBadges();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      }
-
-      function openPuzzle(puzzleKey, preferredMode) {
-        if (!PUZZLE_BANK[puzzleKey]) return;
-        playSound("click");
-        state.activeView = "arena";
-        state.activePuzzle = puzzleKey;
-
-        const items = PUZZLE_BANK[puzzleKey].items;
-        state.dailyPromptIndex = computeDailyIndex(puzzleKey, items.length);
-
-        if (preferredMode) {
-          state.mode = preferredMode;
-        }
-
-        if (state.mode === "daily") {
-          state.solvedWords = loadDailyProgress(puzzleKey);
+          const prof = await fetchEclipseProfileReadOnly(user);
+          if (state.currentUser && state.currentUser.id === user.id && prof) {
+            state.eclipseProfile = prof;
+            updateAuthUI();
+          }
         } else {
-          state.infPromptIndex = pickRandomIndex(items.length, state.dailyPromptIndex);
-          state.solvedWords = [];
+          showLoginGate("login");
         }
-
-        els.hubView.classList.add("hidden");
-        els.arenaView.classList.remove("hidden");
-        setFeedback("", "neutral");
-        els.wordInput.value = "";
-        renderArena();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        setTimeout(() => els.wordInput.focus(), 60);
       }
 
-      function pickRandomIndex(length, excludeIdx) {
-        if (length <= 1) return 0;
-        let next = Math.floor(Math.random() * length);
-        if (next === excludeIdx) {
-          next = (next + 1) % length;
+      function setAuthModalMode(mode) {
+        state.authMode = mode;
+        const isSignup = mode === "signup";
+        els.authDisplayNameGroup.classList.toggle("hidden", !isSignup);
+        els.authPasswordInput.setAttribute("autocomplete", isSignup ? "new-password" : "current-password");
+        els.authSubmitBtn.textContent = isSignup ? "Create Eclipse Account" : "Log In with Eclipse";
+
+        if (isSignup) {
+          els.authTabSignup.className = "py-2 rounded-lg text-xs font-bold surface-card shadow-xs transition-all";
+          els.authTabSignup.style.color = "var(--ink-primary)";
+          els.authTabLogin.className = "py-2 rounded-lg text-xs font-semibold hover:opacity-80 transition-all";
+          els.authTabLogin.style.color = "var(--ink-secondary)";
+        } else {
+          els.authTabLogin.className = "py-2 rounded-lg text-xs font-bold surface-card shadow-xs transition-all";
+          els.authTabLogin.style.color = "var(--ink-primary)";
+          els.authTabSignup.className = "py-2 rounded-lg text-xs font-semibold hover:opacity-80 transition-all";
+          els.authTabSignup.style.color = "var(--ink-secondary)";
         }
-        return next;
+        clearAuthStatus();
       }
 
-      /* =========================================================================
-         8. RENDERING THE PUZZLE ARENA
-         ========================================================================= */
-      function renderArena() {
-        const config = PUZZLE_BANK[state.activePuzzle];
-        const prompt = getCurrentPrompt();
-        const solvedCount = state.solvedWords.length;
-        const isComplete = solvedCount >= 6;
+      function showAuthStatus(message, tone) {
+        els.authStatusBox.textContent = message;
+        els.authStatusBox.classList.remove("hidden");
+        if (tone === "error") {
+          els.authStatusBox.style.backgroundColor = "rgba(239, 68, 68, 0.12)";
+          els.authStatusBox.style.borderColor = "rgba(239, 68, 68, 0.4)";
+          els.authStatusBox.style.color = "#EF4444";
+        } else {
+          els.authStatusBox.style.backgroundColor = "rgba(16, 185, 129, 0.12)";
+          els.authStatusBox.style.borderColor = "rgba(16, 185, 129, 0.4)";
+          els.authStatusBox.style.color = "#10B981";
+        }
+      }
 
-        // Top tabs styling
-        els.puzzleTabs.forEach((tab) => {
-          const isSelected = tab.getAttribute("data-switch-puzzle") === state.activePuzzle;
-          if (isSelected) {
-            tab.className = "puzzle-tab px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold surface-card shadow-xs transition-all";
-            tab.style.color = "var(--ink-primary)";
+      function clearAuthStatus() {
+        els.authStatusBox.textContent = "";
+        els.authStatusBox.classList.add("hidden");
+      }
+
+      async function handleEclipseAuthSubmit(event) {
+        event.preventDefault();
+        if (state.authSubmitting) return;
+
+        if (!supabaseClient) {
+          showAuthStatus("Authentication service is unavailable right now.", "error");
+          return;
+        }
+
+        const email = els.authEmailInput.value.trim();
+        const password = els.authPasswordInput.value;
+        const displayName = els.authDisplayNameInput.value.trim();
+
+        if (!email || !email.includes("@")) {
+          showAuthStatus("Please enter a valid email address.", "error");
+          return;
+        }
+        if (!password || password.length < 6) {
+          showAuthStatus("Password must be at least 6 characters.", "error");
+          return;
+        }
+
+        state.authSubmitting = true;
+        els.authSubmitBtn.disabled = true;
+        els.authSubmitBtn.textContent = state.authMode === "signup" ? "Creating Account..." : "Signing In...";
+        clearAuthStatus();
+
+        try {
+          if (state.authMode === "signup") {
+            const signUpPayload = {
+              email,
+              password,
+              options: displayName ? { data: { display_name: displayName, full_name: displayName } } : undefined
+            };
+            const { data, error } = await supabaseClient.auth.signUp(signUpPayload);
+            if (error) throw error;
+
+            if (data && data.session && data.user) {
+              playSound("accept");
+              await syncSessionUser(data.user);
+            } else {
+              playSound("accept");
+              showAuthStatus("Account created! Check your email to confirm your Eclipse login, then sign in.", "success");
+            }
           } else {
-            tab.className = "puzzle-tab px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold hover:opacity-80 transition-all";
-            tab.style.color = "var(--ink-secondary)";
+            const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+            if (error) throw error;
+
+            playSound("accept");
+            if (data && data.user) {
+              await syncSessionUser(data.user);
+            }
           }
-        });
-
-        // Header info
-        els.arenaAccentDot.style.backgroundColor = config.color;
-        els.arenaTitle.textContent = config.title;
-        els.arenaSubtitle.textContent = config.subtitle;
-
-        // Mode toggle buttons
-        if (state.mode === "daily") {
-          els.modeDailyBtn.style.backgroundColor = "var(--accent-btn)";
-          els.modeDailyBtn.style.color = "var(--accent-btn-text)";
-          els.modeInfBtn.style.backgroundColor = "transparent";
-          els.modeInfBtn.style.color = "var(--ink-secondary)";
-          els.promptBadgeLabel.textContent = `Daily · ${getTodayKey()}`;
-          els.infControlsRow.classList.add("hidden");
-        } else {
-          els.modeInfBtn.style.backgroundColor = "var(--accent-btn)";
-          els.modeInfBtn.style.color = "var(--accent-btn-text)";
-          els.modeDailyBtn.style.backgroundColor = "transparent";
-          els.modeDailyBtn.style.color = "var(--ink-secondary)";
-          els.promptBadgeLabel.textContent = "Inf Mode · Random Challenge";
-          els.infControlsRow.classList.remove("hidden");
+        } catch (err) {
+          playSound("error");
+          showAuthStatus(err && err.message ? err.message : "Unable to complete authentication.", "error");
+        } finally {
+          state.authSubmitting = false;
+          els.authSubmitBtn.disabled = false;
+          els.authSubmitBtn.textContent = state.authMode === "signup" ? "Create Eclipse Account" : "Log In with Eclipse";
         }
+      }
 
-        els.progressCounterLabel.textContent = `${solvedCount} / 6 Found`;
+      async function handleEclipseLogout() {
+        playSound("click");
+        if (supabaseClient) {
+          try {
+            await supabaseClient.auth.signOut();
+          } catch (e) {
+            // Ignore signOut network errors
+          }
+        }
+        await syncSessionUser(null);
+      }
 
-        // Render large tactile letter tiles for the prefix / root / suffix
-        renderPromptTiles(prompt.token, config);
-        els.promptClueText.textContent = prompt.clue;
-
-        // Input state
-        els.wordInput.disabled = isComplete || state.isValidating;
-        els.wordSubmitBtn.disabled = isComplete || state.isValidating;
-        els.wordInput.style.borderColor = "var(--border-subtle)";
-        els.wordInput.placeholder = isComplete
-          ? "All 6 words solved!"
-          : getDynamicPlaceholder(prompt.token);
-
-        // Render the 6 numbered word slots
-        renderWordSlots(prompt.token, config);
-
-        // Completion panel
-        if (isComplete) {
-          els.completionCard.classList.remove("hidden");
-          els.completionHeadline.textContent =
-            state.mode === "daily"
-              ? `Daily ${config.title} Complete!`
-              : `Inf ${config.title} Complete!`;
-          els.completionSubtext.textContent =
-            state.mode === "daily"
-              ? "Come back tomorrow for a brand-new challenge, or keep practicing in Inf Mode."
-              : "Hit New Random / Retry above to roll another fresh challenge.";
-
-          renderSampleWords(prompt);
-          els.playInfFromWinBtn.textContent =
-            state.mode === "daily" ? "Switch to Inf Mode" : "Next Random Challenge";
-        } else {
-          els.completionCard.classList.add("hidden");
+      async function initSupabaseAuth() {
+        showLoginGate("login");
+        if (!supabaseClient) return;
+        try {
+          const { data } = await supabaseClient.auth.getSession();
+          if (data && data.session && data.session.user) {
+            await syncSessionUser(data.session.user);
+          }
+          supabaseClient.auth.onAuthStateChange((_event, session) => {
+            syncSessionUser(session ? session.user : null);
+          });
+        } catch (e) {
+          // Graceful fallback if offline
         }
       }
 
@@ -2070,6 +2540,10 @@
 
       async function handleWordSubmit(event) {
         event.preventDefault();
+        if (!state.currentUser) {
+          showLoginGate("login");
+          return;
+        }
         if (state.isValidating || state.solvedWords.length >= 6) return;
 
         const raw = els.wordInput.value.trim().toUpperCase();
@@ -2208,10 +2682,35 @@
         loadPreferences();
         els.editorialDateDisplay.textContent = formatEditorialDate();
         updateHubBadges();
+        initSupabaseAuth();
+        // Eclipse Auth gate & banner listeners
+        els.headerAccountBtn.addEventListener("click", () => {
+          playSound("click");
+          if (!state.currentUser) {
+            showLoginGate("login");
+            els.authEmailInput.focus();
+          } else {
+            showHub();
+          }
+        });
+        els.bannerLogoutBtn.addEventListener("click", handleEclipseLogout);
+        els.authTabLogin.addEventListener("click", () => {
+          playSound("click");
+          setAuthModalMode("login");
+        });
+        els.authTabSignup.addEventListener("click", () => {
+          playSound("click");
+          setAuthModalMode("signup");
+        });
+        els.eclipseAuthForm.addEventListener("submit", handleEclipseAuthSubmit);
 
         // Brand logo & Back button
         els.brandHomeBtn.addEventListener("click", () => {
           playSound("click");
+          if (!state.currentUser) {
+            showLoginGate("login");
+            return;
+          }
           showHub();
         });
         els.backToHubBtn.addEventListener("click", () => {
@@ -2350,8 +2849,8 @@
         });
 
         document.addEventListener("keydown", (e) => {
-          if (e.key === "Escape" && state.settingsOpen) {
-            toggleSettingsPopover(false);
+          if (e.key === "Escape") {
+            if (state.settingsOpen) toggleSettingsPopover(false);
           }
         });
       }
